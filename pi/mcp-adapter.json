@@ -1,0 +1,9 @@
+{
+  "settings": {
+    "projectServers": "ask",
+    "idleTimeout": 10,
+    "deferWithMissingMetadata": true,
+    "mcpFooterStatus": "compact"
+  },
+  "mcpServers": {}
+}

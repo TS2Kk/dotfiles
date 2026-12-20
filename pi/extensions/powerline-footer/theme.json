@@ -1,0 +1,24 @@
+{
+  "colors": {
+    "model": "#58a6ff",
+    "shellMode": "#d29922",
+    "path": "#8b949e",
+    "gitClean": "#3fb950",
+    "gitDirty": "#d29922",
+    "thinking": "#6e7681",
+    "thinkingMinimal": "#8b949e",
+    "thinkingLow": "#58a6ff",
+    "thinkingMedium": "#3fb950",
+    "thinkingHigh": "#79c0ff",
+    "thinkingXhigh": "#d2a8ff",
+    "thinkingMax": "#ffa657",
+    "context": "#8b949e",
+    "contextWarn": "#d29922",
+    "contextError": "#f85149",
+    "cacheHit": "#3fb950",
+    "cacheHitWarn": "#d29922",
+    "cacheHitError": "#f85149",
+    "cost": "#c9d1d9",
+    "tokens": "#8b949e"
+  }
+}

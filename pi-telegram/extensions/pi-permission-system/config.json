@@ -1,0 +1,63 @@
+{
+  "authorizerChain": [
+    "permission-judge"
+  ],
+  "promptTimeoutMs": 15000,
+  "permission": {
+    "*": "ask",
+    "read": "allow",
+    "grep": "allow",
+    "find": "allow",
+    "ls": "allow",
+    "attach": "allow",
+    "memory_read": "allow",
+    "memory_save": "allow",
+    "write": "ask",
+    "edit": "ask",
+    "path": {
+      "*": "allow",
+      "*.env": "deny",
+      "*.env.*": "deny",
+      "*.env.example": "allow",
+      "*.env.sample": "allow",
+      "*.env.template": "allow",
+      "~/.ssh/*": "deny",
+      "~/.gnupg/*": "deny",
+      "~/.pam-gnupg/*": "deny",
+      "~/.password-store/*": "deny",
+      "~/.config/environment.d/99-agent-secrets.conf": "deny",
+      "~/.pi/agent/auth.json": "deny",
+      "~/.pi/agent/telegram.json": "deny",
+      "~/.pi/agent/web-search.json": "deny",
+      "~/.pi/telegram/telegram.json": "deny",
+      "~/.omp/agent/*": "deny",
+      "~/.hermes/*": "deny"
+    },
+    "external_directory": {
+      "*": "ask"
+    },
+    "bash": {
+      "*": "ask",
+      "pwd": "allow",
+      "ls": "allow",
+      "ls *": "allow",
+      "date": "allow",
+      "uname *": "allow",
+      "git status": "allow",
+      "git status *": "allow",
+      "git log *": "allow",
+      "git diff *": "allow",
+      "rg *": "allow",
+      "fd *": "allow",
+      "sudo *": "deny",
+      "rm -rf *": "deny",
+      "dd *": "deny",
+      "mkfs*": "deny",
+      "shutdown*": "deny",
+      "reboot*": "deny",
+      "git push --force*": "deny",
+      "git push -f*": "deny",
+      "git reset --hard*": "deny"
+    }
+  }
+}

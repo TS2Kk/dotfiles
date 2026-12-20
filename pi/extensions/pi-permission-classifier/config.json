@@ -1,0 +1,12 @@
+{
+  "mode": "llm",
+  "timeoutMs": 3000,
+  "verdicts": "allow-deny-defer",
+  "onError": "defer",
+  "quickJudge": {
+    "provider": "typesafe",
+    "model": "jev-latest",
+    "guidance": true,
+    "timeoutMs": 2800
+  }
+}

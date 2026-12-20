@@ -66,3 +66,65 @@ assert "version" not in data and "buildDir" not in data, "avoid host/version-spe
 else
   skip 'yay 配置 JSON 语法与极简约束' '缺少命令：python3'
 fi
+if command -v python3 >/dev/null 2>&1; then
+  for pi_dir in "$ROOT/pi" "$ROOT/pi-telegram"; do
+    [[ -d "$pi_dir" ]] || continue
+    while IFS= read -r -d '' file; do
+      python3 -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+assert isinstance(data, dict), "not a JSON object"
+' "$file" || fail 'Pi JSON 语法与非空对象约束' "${file#"$ROOT/"}"
+      pass "Pi JSON 语法：${file#"$ROOT/"}"
+    done < <(find "$pi_dir" -type f -name '*.json' -print0 | LC_ALL=C sort -z)
+  done
+  python3 -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+packages = data.get("packages", [])
+assert not any(isinstance(pkg, str) and "pi-telegram" in pkg for pkg in packages), "pi-telegram must not be configured in global pi/settings.json packages"
+assert not any(
+    isinstance(pkg, str) and ("@qusic/pi-telegram" in pkg or pkg == "pi-telegram" or pkg.startswith("pi-telegram@"))
+    for pkg in packages
+), "@qusic/pi-telegram must not be configured in global pi/settings.json packages"
+def index_of(fragment):
+    for i, pkg in enumerate(packages):
+        if isinstance(pkg, str) and fragment in pkg:
+            return i
+    return None
+classifier = index_of("pi-permission-classifier")
+system = index_of("@gotgenes/pi-permission-system")
+if classifier is not None and system is not None:
+    assert classifier < system, "pi-permission-classifier must load before @gotgenes/pi-permission-system"
+def exact_index(prefix):
+    for i, pkg in enumerate(packages):
+        if isinstance(pkg, str) and (pkg == prefix or pkg.startswith(prefix + "@")):
+            return i
+    return None
+subagents = exact_index("npm:@gotgenes/pi-subagents")
+worktrees = exact_index("npm:@gotgenes/pi-subagents-worktrees")
+if subagents is not None and worktrees is not None:
+    assert subagents < worktrees, "@gotgenes/pi-subagents must load before @gotgenes/pi-subagents-worktrees"
+' "$ROOT/pi/settings.json" || fail 'Pi 包加载顺序：pi-permission-classifier 先于 pi-permission-system' 'pi/settings.json'
+  pass 'Pi 包加载顺序：pi-permission-classifier 先于 pi-permission-system'
+  python3 -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+packages = data.get("packages", [])
+def index_of(fragment):
+    for i, pkg in enumerate(packages):
+        if isinstance(pkg, str) and fragment in pkg:
+            return i
+    return None
+classifier = index_of("pi-permission-classifier")
+system = index_of("@gotgenes/pi-permission-system")
+if classifier is not None and system is not None:
+    assert classifier < system, "pi-permission-classifier must load before @gotgenes/pi-permission-system"
+' "$ROOT/pi-telegram/settings.json" || fail 'Pi Telegram 包加载顺序：pi-permission-classifier 先于 pi-permission-system' 'pi-telegram/settings.json'
+  pass 'Pi Telegram 包加载顺序：pi-permission-classifier 先于 pi-permission-system'
+else
+  skip 'Pi JSON 语法' '缺少命令：python3'
+fi

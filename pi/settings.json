@@ -1,0 +1,76 @@
+{
+  "$schema": "https://pi.dev/schemas/settings.schema.json",
+  "defaultTools": ["+codemode"],
+  "theme": "github-dark",
+  "quietStartup": "header",
+  "tuiMode": "fullscreen",
+  "fullscreenCopyOnSelect": true,
+  "fullscreenExitOutput": "transcript",
+  "fullscreenScrollbar": "auto",
+  "fullscreenWheelScrollLines": "auto",
+  "hideThinkingBlock": true,
+  "outputPad": 1,
+  "editorPaddingX": 1,
+  "showHardwareCursor": true,
+  "markdown": {
+    "mermaid": "streaming"
+  },
+  "packages": [
+    "npm:pi-notify@1.5.0",
+    "npm:pi-powerline-footer@0.22.0",
+    "npm:pi-omp-tools@0.1.0",
+    "npm:pi-file-viewer@0.4.1",
+    "npm:@specode/pi-subscription-usage@2.0.0",
+    "npm:pi-stats-ext@0.2.0",
+    "npm:@juicesharp/rpiv-todo@2.16.0",
+    "npm:pi-interactive-shell@0.18.0",
+    "npm:pi-permission-classifier@0.7.2",
+    "npm:@gotgenes/pi-permission-system@54.1.0",
+    "npm:pi-web-access@0.49.0",
+    "npm:@gotgenes/pi-subagents@27.0.0",
+    "npm:@gotgenes/pi-subagents-worktrees@0.3.3",
+    "npm:pi-mcp-adapter@7.0.1"
+  ],
+  "powerline": {
+    "preset": "default",
+    "placement": "below",
+    "welcome": false,
+    "separator": "pipe",
+    "padding": 0,
+    "path": {
+      "mode": "basename"
+    },
+    "model": {
+      "display": "name"
+    },
+    "cost": {
+      "subscriptionDisplay": "both",
+      "currency": "USD"
+    },
+    "cache_read": {
+      "format": "request"
+    },
+    "layout": {
+      "left": ["model", "thinking", "path"],
+      "right": ["context_pct", "cache_read", "cost", "custom:turn_metrics"],
+      "secondary": ["subagents"]
+    },
+    "hiddenExtensionStatusKeys": [
+      "pi-permission-system",
+      "pi-permission-system:unrestricted",
+      "zz-permission-classifier",
+      "mcp",
+      "bg-sessions",
+      "subscription-usage"
+    ],
+    "customItems": [
+      {
+        "id": "turn_metrics",
+        "statusKey": "turn-metrics",
+        "position": "right",
+        "hideWhenMissing": true,
+        "excludeFromExtensionStatuses": true
+      }
+    ]
+  }
+}

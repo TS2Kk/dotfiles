@@ -1,0 +1,64 @@
+{
+  "authorizerChain": [
+    "permission-judge"
+  ],
+  "doublePressToConfirm": true,
+  "promptNotifications": [
+    "bell"
+  ],
+  "permission": {
+    "*": "allow",
+    "path": {
+      "*": "allow",
+      "*.env": "deny",
+      "*.env.*": "deny",
+      "*.env.example": "allow",
+      "*.env.sample": "allow",
+      "*.env.template": "allow",
+      "~/.ssh/*": "deny",
+      "~/.gnupg/*": "deny",
+      "~/.pam-gnupg/*": "deny",
+      "~/.password-store/*": "deny",
+      "~/.config/environment.d/99-agent-secrets.conf": "deny",
+      "~/.pi/agent/auth.json": "deny",
+      "~/.pi/agent/telegram.json": "deny",
+      "~/.pi/agent/web-search.json": "deny",
+      "~/.pi/telegram/telegram.json": "deny",
+      "~/.omp/agent/*": "deny",
+      "~/.hermes/*": "deny"
+    },
+    "external_directory": {
+      "*": "ask"
+    },
+    "bash": {
+      "checksec *": "allow",
+      "readelf *": "allow",
+      "objdump *": "allow",
+      "patchelf *": "allow",
+      "strings *": "allow",
+      "nm *": "allow",
+      "ldd *": "allow",
+      "rabin2 *": "allow",
+      "one_gadget *": "allow",
+      "seccomp-tools *": "allow",
+      "ctfrun": "allow",
+      "ctfrun *": "allow",
+      "ctfdbg": "allow",
+      "ctfdbg *": "allow",
+      "ctfrun -n*": "ask",
+      "ctfrun --net*": "ask",
+      "ctfrun * -n*": "ask",
+      "ctfrun * --net*": "ask",
+      "ctfdbg -n*": "ask",
+      "ctfdbg --net*": "ask",
+      "ctfdbg * -n*": "ask",
+      "ctfdbg * --net*": "ask",
+      "sudo *": "ask",
+      "rm -rf /*": "deny",
+      "rm -rf ~*": "deny",
+      "rm -rf $HOME*": "deny",
+      "dd *": "deny",
+      "mkfs*": "deny"
+    }
+  }
+}

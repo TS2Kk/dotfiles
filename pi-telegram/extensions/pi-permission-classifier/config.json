@@ -1,0 +1,6 @@
+{
+  "mode": "llm",
+  "timeoutMs": 5000,
+  "verdicts": "allow-deny",
+  "onError": "deny"
+}

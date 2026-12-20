@@ -1,0 +1,7 @@
+{
+  "worktreeAgents": [
+    "general-purpose",
+    "worker",
+    "refactorer"
+  ]
+}

@@ -415,8 +415,13 @@ set -g window-size smallest
 # 每个 view 按自己 client 的尺寸重排，切换时窗口自适应
 set -g aggressive-resize on
 
-# 开启 extended-keys，配合 Kitty 显式发送的 CSI u 识别 Ctrl+1~9 / Ctrl+Tab 等组合键
+# 开启 extended-keys + csi-u，配合 Kitty 与 Pi 完整识别修饰键（Shift+Enter / Ctrl+1~9 / Ctrl+Tab）
 set -s extended-keys on
+set -s extended-keys-format csi-u
+
+# 允许应用（如 Pi 全屏选中复制）通过 OSC 52 写入系统剪贴板，并允许 OSC 99 桌面通知透传到 Kitty
+set -s set-clipboard on
+set -g allow-passthrough on
 
 # 无前缀高频快捷键（保留 C-x 处理低频操作，避开 Kitty / Nvim 等已用按键）
 bind -n C-1 select-window -t :=1

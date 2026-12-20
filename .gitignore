@@ -42,3 +42,17 @@ hermes/config.yaml
 
 # fcitx5 自动生成的键盘布局缓存
 /fcitx5/conf/cached_layouts
+
+# Pi Agent 本地密钥与运行时状态（绝不入库）
+environment.d/99-agent-secrets.conf
+**/99-agent-secrets.conf
+**/npm/package-lock.json
+**/pi-stats/cache.json
+**/pi-permission-system/config.local.json
+**/pi-permission-system-debug.jsonl
+**/telegram.json
+**/web-search.json
+pi/sessions/
+pi/memory/
+pi/checkpoints/
+pi/state/

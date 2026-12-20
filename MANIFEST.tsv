@@ -16,7 +16,13 @@ fontconfig/fonts.conf	~/.config/fontconfig/fonts.conf	user	字体渲染
 gtk-3.0/settings.ini	~/.config/gtk-3.0/settings.ini	user	GTK3 暗色、图标、光标与字体
 gtk-4.0/settings.ini	~/.config/gtk-4.0/settings.ini	user	GTK4 暗色、图标、光标与字体
 qt6ct/qt6ct.conf	~/.config/qt6ct/qt6ct.conf	user	Qt6 外观（Noctalia 配色、Papirus-Dark 图标与 Sarasa UI 字体）
-environment.d/	~/.config/environment.d/	user	登录级环境变量（重新登录生效）
+environment.d/cursor.conf	~/.config/environment.d/cursor.conf	user	光标主题与尺寸（Wayland/XWayland/GTK/Qt，重新登录生效）
+environment.d/gtk-dark.conf	~/.config/environment.d/gtk-dark.conf	user	Electron/Chromium 强制 GTK 暗色主题（重新登录生效）
+environment.d/gtk-portal.conf	~/.config/environment.d/gtk-portal.conf	user	GTK 应用使用 xdg-desktop-portal 文件选择器（重新登录生效）
+environment.d/java-awt.conf	~/.config/environment.d/java-awt.conf	user	Java AWT/Swing 非重父化 Wayland 修复（重新登录生效）
+environment.d/libreoffice.conf	~/.config/environment.d/libreoffice.conf	user	LibreOffice 使用 GTK3 VCL 插件（重新登录生效）
+environment.d/qt-theme.conf	~/.config/environment.d/qt-theme.conf	user	Qt 应用跟随 qt6ct 暗色主题（重新登录生效）
+environment.d/terminal.conf	~/.config/environment.d/terminal.conf	user	默认终端 kitty（重新登录生效）
 pacman/makepkg.conf	~/.config/pacman/makepkg.conf	user	用户级 makepkg 配置（关闭 AUR 默认 debug 打包）
 yay/config.json	~/.config/yay/config.json	user	yay 用户配置（开启构建后自动清理缓存，保留默认 removemake）
 clash-verge/Script.js	~/.local/share/io.github.clash-verge-rev.clash-verge-rev/profiles/Script.js	user	Clash Verge 全局扩展脚本：加密 DNS、机场无关统一策略组、校园网学术与广告拦截分流
@@ -41,6 +47,38 @@ tmux/.tmux.conf	~/.config/tmux/.tmux.conf	user	oh-my-tmux 上游主文件，别�
 tmux/.tmux.conf.local	~/.config/tmux/.tmux.conf.local	user	本地自定义（前缀 Ctrl+x 兼容 Ctrl+b，开启 extended-keys 与无前缀高频快捷键）
 tmux/tmux.sh	~/.config/tmux/tmux.sh	user	旧的开机自启脚本（当前未启用）
 nvim/	~/.config/nvim/	user	lazy.nvim + 原生 LSP
+pi/AGENTS.md	~/.pi/agent/AGENTS.md	user	Pi Agent 全局工作纪律与安全红线
+pi/keybindings.json	~/.pi/agent/keybindings.json	user	Pi Agent 快捷键配置（避开本机 tmux/Kitty 占用键位）
+pi/models.json	~/.pi/agent/models.json	user	Pi Agent 自定义模型与 provider 覆盖配置（仅引用环境变量）
+pi/settings.json	~/.pi/agent/settings.json	user	Pi Agent 初始配置种子（运行时会随模型/扩展状态漂移）	state
+pi/themes/github-dark.json	~/.pi/agent/themes/github-dark.json	user	Pi Agent Neovim 同款 GitHub Dark Default 高可读配色主题
+pi/extensions/powerline-footer/theme.json	~/.pi/agent/extensions/powerline-footer/theme.json	user	Pi Agent Powerline 底栏 GitHub Dark 配色（禁用彩色 think 渐变）
+pi/extensions/quick-commands.ts	~/.pi/agent/extensions/quick-commands.ts	user	Pi Agent 高频命令扩展（/exit、/continue、/retry）
+pi/extensions/notify-alacritty-fallback.ts	~/.pi/agent/extensions/notify-alacritty-fallback.ts	user	Pi Agent 通知扩展的 Alacritty notify-send 兜底
+pi/extensions/turn-metrics.ts	~/.pi/agent/extensions/turn-metrics.ts	user	Pi Agent 当轮工作时长与实时 tok/s 指标发布扩展（对接 powerline customItems）
+pi/extensions/hermes-header.ts	~/.pi/agent/extensions/hermes-header.ts	user	Pi Agent Hermes 风格双栏启动状态卡片（quietStartup: header）
+pi/extensions/nvim-sidebar.ts	~/.pi/agent/extensions/nvim-sidebar.ts	user	Pi Agent 类 Neovim 原生全屏左侧分屏栏（Git 改动/文件树/会话 + 底部套餐额度）
+pi/extensions/yaocccc-ui.ts	~/.pi/agent/extensions/yaocccc-ui.ts	user	yaocccc/pi 问卷与脱敏扩展的原生/RPC UI 适配器入口
+pi/extensions/ask-question/	~/.pi/agent/extensions/ask-question/	user	yaocccc/pi 结构化问卷交互能力模块（ask_question 工具）
+pi/extensions/filter-output/	~/.pi/agent/extensions/filter-output/	user	yaocccc/pi 工具结果敏感信息启发式过滤模块
+pi/extensions/ui/	~/.pi/agent/extensions/ui/	user	yaocccc/pi 可选扩展 UI 适配目录（ask-question、filter-output）
+pi/extensions/pi-permission-system/config.json	~/.pi/agent/extensions/pi-permission-system/config.json	user	Pi Agent 全局 AST 权限策略与敏感路径黑名单
+pi/extensions/pi-permission-classifier/config.json	~/.pi/agent/extensions/pi-permission-classifier/config.json	user	Pi Agent 双层 AI 自动审批裁判配置（/permission-model 运行时会改写）	state
+pi/templates/ctf-permission-config.json	~/.pi/agent/templates/ctf-permission-config.json	user	Pi Agent CTF/安全研究项目级权限模板（放行断网 ctfrun/ctfdbg 与静态分析，联网参数仍确认）
+pi/extensions/dual-memory.ts	~/.pi/agent/extensions/dual-memory.ts	user	Pi Agent 纯 Markdown 双层记忆扩展（全局 + 按项目目录自动挂载）
+pi/extensions/subagent-controls.ts	~/.pi/agent/extensions/subagent-controls.ts	user	Pi Agent /subagent-model 交互切换与单轮/单日费用软上限提醒
+pi/extensions/shadow-checkpoint.ts	~/.pi/agent/extensions/shadow-checkpoint.ts	user	Pi Agent Shadow Git 隐藏快照与 /tree 回溯联动扩展
+pi/subagents-worktrees.json	~/.pi/agent/subagents-worktrees.json	user	Pi Agent 子代理 Git Worktree 隔离白名单配置
+pi/agents/Explore.md	~/.pi/agent/agents/Explore.md	user	Pi Agent 只读高速探索子代理角色定义（/subagent-model 可改写）	state
+pi/agents/worker.md	~/.pi/agent/agents/worker.md	user	Pi Agent 独立 Worktree 改码执行子代理角色定义（/subagent-model 可改写）	state
+pi/agents/reviewer.md	~/.pi/agent/agents/reviewer.md	user	Pi Agent 只读强推理对抗审查子代理角色定义（/subagent-model 可改写）	state
+pi/mcp-adapter.json	~/.pi/agent/mcp-adapter.json	user	Pi Agent 按需轻量 MCP 适配器配置（默认懒加载与 10 分钟空闲回收）	state
+pi-telegram/AGENTS.md	~/.pi/telegram/AGENTS.md	user	Pi Telegram 独立远程入口工作纪律
+pi-telegram/settings.json	~/.pi/telegram/settings.json	user	Pi Telegram 独立远程入口配置种子（与全局 Pi 隔离）	state
+pi-telegram/extensions/pi-permission-system/config.json	~/.pi/telegram/extensions/pi-permission-system/config.json	user	Pi Telegram 远程入口保守权限策略与敏感路径黑名单
+pi-telegram/extensions/pi-permission-classifier/config.json	~/.pi/telegram/extensions/pi-permission-classifier/config.json	user	Pi Telegram 远程入口无人值守 fail-closed 裁判配置	state
+shared/skills/dotfiles-sync/	~/.pi/agent/skills/dotfiles-sync/	user	Pi Agent dotfiles 同步与校验规范技能
+shared/skills/ctf-sandbox/	~/.pi/agent/skills/ctf-sandbox/	user	Pi Agent CTF/安全研究 ctfrun/ctfdbg 沙箱工作流技能
 home/.zshrc	~/.zshrc	user	shell 入口：oh-my-zsh、p10k、代理、tmux attach
 home/.bashrc	~/.bashrc	user	
 home/.bash_profile	~/.bash_profile	user	
@@ -54,13 +92,12 @@ local/bin/hmcl-bin	~/.local/bin/hmcl-bin	user	HMCL 的 java/xwayland 包装
 local/bin/mailsend	~/.local/bin/mailsend	user	命令行发信：复用 Thunderbird 凭据（password / Gmail XOAUTH2），不落明文密码
 local/bin/mycfg-desktop	~/.local/bin/mycfg-desktop	user	桌面管理命令入口（Hyprland 显示档位、Portal 只读检查、默认应用与维护）
 local/lib/mycfg-desktop/	~/.local/lib/mycfg-desktop/	user	Hyprland 显示档位、Portal 检查、默认应用与维护检查实现
+local/bin/pi-telegram-daemon	~/.local/bin/pi-telegram-daemon	user	Pi Telegram 无头守护启动器（共享 auth/models/memory 软链与 RPC 保活）
 micmute-led/micmute-led-sync.sh	~/.local/bin/micmute-led-sync.sh	user	麦克风静音 LED 同步脚本
 micmute-led/micmute-led-sync.service	~/.config/systemd/user/micmute-led-sync.service	user	对应 user 服务
-systemd/user/hermes-gateway.service	~/.config/systemd/user/hermes-gateway.service	user	Hermes gateway 单元（上游安装器写入，hermes update 会重写，漂了以实机为准）
-systemd/user/hermes-gateway.service.d/launch.conf	~/.config/systemd/user/hermes-gateway.service.d/launch.conf	user	gateway 用 /usr/bin/hermes wrapper 启动（覆盖单元里的 ExecStart）
-systemd/user/hermes-gateway.service.d/proxy.conf	~/.config/systemd/user/hermes-gateway.service.d/proxy.conf	user	gateway 转发走本机 7897 代理
-systemd/user/hermes-gateway.service.d/computer-use-wayland.conf	~/.config/systemd/user/hermes-gateway.service.d/computer-use-wayland.conf	user	Hermes computer-use 启用 Wayland
-systemd/user/hermes-gateway.service.d/override.conf	~/.config/systemd/user/hermes-gateway.service.d/override.conf	user	Hermes OOMPolicy=continue
+systemd/user/pi-telegram.service	~/.config/systemd/user/pi-telegram.service	user	Pi Telegram 远程入口 user 服务（替代已归档的 hermes-gateway.service）
+systemd/user/pi-telegram.service.d/proxy.conf	~/.config/systemd/user/pi-telegram.service.d/proxy.conf	user	Pi Telegram 代理转发（127.0.0.1:7897 + NODE_USE_ENV_PROXY=1）
+systemd/user/pi-telegram.service.d/override.conf	~/.config/systemd/user/pi-telegram.service.d/override.conf	user	Pi Telegram OOMPolicy=continue
 micmute-led/90-micmute-led.rules	/etc/udev/rules.d/90-micmute-led.rules	root	LED 文件权限
 system-files/etc/greetd/config.toml	/etc/greetd/config.toml	root	登录器（greetd + noctalia-greeter）
 system-files/etc/environment	/etc/environment	root	输入法环境变量

@@ -1,0 +1,1839 @@
+import { execFile } from "node:child_process";
+import {
+	closeSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, extname, join, relative, sep } from "node:path";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import type { Component, TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
+import {
+	compositeTuiLine,
+	HStack,
+	isViewportTUI,
+	ScrollView,
+	sliceByColumn,
+	truncateToWidth,
+	visibleWidth,
+	VStack,
+} from "@earendil-works/pi-tui";
+
+const OWNER_SYM = Symbol.for("pi.nvim-sidebar.owner");
+const ORIGINAL_SYM = Symbol.for("pi.nvim-sidebar.original");
+const SELECTION_ADAPTER_SYM = Symbol.for("pi.nvim-sidebar.selection-adapter");
+const USAGE_STATUS_EVENT = "subscription-usage/status/v1";
+
+const STATE_PATH = join(homedir(), ".pi", "agent", "state", "nvim-sidebar.json");
+const AUTH_PATH = join(homedir(), ".pi", "agent", "auth.json");
+
+const DEFAULT_WIDTH = 30;
+const MIN_WIDTH = 22;
+const MAX_WIDTH = 56;
+const COMPACT_WIDTH = 24;
+const MIN_MAIN_WIDTH = 64;
+const MAX_TREE_ENTRIES = 220;
+const MAX_DIR_DEPTH = 6;
+const QUOTA_POLL_MS = 5 * 60 * 1000;
+const GIT_POLL_MS = 15 * 1000;
+const SGR_MOUSE_RE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/;
+
+const IGNORED_DIRS = new Set([
+	".git",
+	"node_modules",
+	".next",
+	"dist",
+	"build",
+	"target",
+	"__pycache__",
+	".venv",
+	"venv",
+	".cache",
+	".turbo",
+]);
+
+type SidebarTab = "files" | "git" | "sessions";
+
+interface PersistedState {
+	width?: number;
+	showHidden?: boolean;
+}
+
+interface GitFileStatus {
+	path: string;
+	code: string; // M, A, D, R, ?
+	added: number;
+	deleted: number;
+}
+
+interface GitSnapshot {
+	isRepo: boolean;
+	branch: string;
+	ahead: number;
+	behind: number;
+	files: GitFileStatus[];
+	byPath: Map<string, GitFileStatus>;
+	dirtyDirs: Set<string>;
+}
+
+interface TreeEntry {
+	relPath: string;
+	displayName: string;
+	isDir: boolean;
+	depth: number;
+	isLast: boolean;
+	ancestorHasMore: boolean[];
+}
+
+interface SessionSummary {
+	filePath: string;
+	id: string;
+	title: string;
+	mtimeMs: number;
+	isCurrent: boolean;
+}
+
+interface UsageStatusWindow {
+	kind: string;
+	label: string;
+	remainingPercent: number;
+	usedPercent: number;
+	displayPercent: number;
+	resetCountdown?: string;
+}
+
+interface UsageStatusEvent {
+	v: 1;
+	status: "ready" | "unavailable";
+	providerId?: string;
+	capturedAt?: number;
+	displayMode?: "remaining" | "used";
+	windows?: UsageStatusWindow[];
+}
+
+interface QuotaProviderSummary {
+	id: string;
+	label: string;
+	kind: "subscription" | "balance" | "apikey";
+	windows?: UsageStatusWindow[];
+	balanceText?: string;
+	detailText?: string;
+}
+
+type RowAction =
+	| { kind: "header-click" }
+	| { kind: "tab-bar" }
+	| { kind: "toggle-dir"; relPath: string }
+	| { kind: "pick-file"; relPath: string }
+	| { kind: "open-sessions" }
+	| { kind: "toggle-quota-provider"; providerId: string }
+	| { kind: "refresh-quota" };
+
+type SidebarRoot = HStack & {
+	[OWNER_SYM]?: string;
+	[ORIGINAL_SYM]?: Component;
+};
+
+type ViewportLike = TUI & {
+	layoutRoot?: Component;
+	setLayoutRoot(component: Component | undefined): void;
+	terminal: { columns: number; rows: number };
+};
+
+interface SelectionPoint {
+	scrollView?: boolean;
+	column?: number;
+}
+
+interface SelectionState {
+	start?: SelectionPoint;
+	end?: SelectionPoint;
+}
+
+interface SelectionColumnsResult {
+	start: number;
+	end: number;
+}
+
+type GetSelectionColumnsFn = (
+	this: SelectionAdapterHost,
+	line: number,
+	row: number,
+	selection: SelectionState | undefined,
+	minColumn: number,
+	maxColumn: number,
+) => SelectionColumnsResult;
+
+type ApplySelectionFn = (
+	this: SelectionAdapterHost,
+	screen: string[],
+	layout: unknown,
+) => string[];
+
+type SelectionAdapterHost = ViewportLike & {
+	hasOverlay?: () => boolean;
+	getSelectionColumns?: GetSelectionColumnsFn;
+	applySelection?: ApplySelectionFn;
+};
+
+interface SelectionAdapterRecord {
+	ownGetDescriptor?: PropertyDescriptor;
+	ownApplyDescriptor?: PropertyDescriptor;
+}
+
+function findPropertyOwner(
+	obj: object,
+	name: string,
+): { owner: object; descriptor: PropertyDescriptor } | undefined {
+	let current: object | null = obj;
+	while (current && current !== Object.prototype) {
+		const descriptor = Object.getOwnPropertyDescriptor(current, name);
+		if (descriptor) return { owner: current, descriptor };
+		current = Object.getPrototypeOf(current) as object | null;
+	}
+	return undefined;
+}
+
+function prioritizeInputHandler(tui: unknown, handler: unknown): void {
+	const listeners = (tui as { inputListeners?: Set<unknown> } | undefined)?.inputListeners;
+	if (!(listeners instanceof Set) || !listeners.delete(handler)) return;
+	const rest = [...listeners];
+	listeners.clear();
+	listeners.add(handler);
+	for (const listener of rest) listeners.add(listener);
+}
+
+interface AuthEntry {
+	type?: string;
+	key?: string;
+	access?: string;
+	accountId?: string;
+}
+
+function clamp(n: number, min: number, max: number): number {
+	return Math.max(min, Math.min(max, n));
+}
+
+function loadState(): PersistedState {
+	try {
+		const raw = readFileSync(STATE_PATH, "utf8");
+		const parsed = JSON.parse(raw) as PersistedState;
+		return typeof parsed === "object" && parsed ? parsed : {};
+	} catch {
+		return {};
+	}
+}
+
+function saveState(state: PersistedState): void {
+	try {
+		mkdirSync(dirname(STATE_PATH), { recursive: true });
+		writeFileSync(STATE_PATH, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
+	} catch {
+		// ignore persistence errors
+	}
+}
+
+function loadAuthMap(): Record<string, AuthEntry> {
+	try {
+		const raw = readFileSync(AUTH_PATH, "utf8");
+		const parsed = JSON.parse(raw) as Record<string, AuthEntry>;
+		return typeof parsed === "object" && parsed ? parsed : {};
+	} catch {
+		return {};
+	}
+}
+
+function padLine(text: string, width: number): string {
+	if (width <= 0) return "";
+	const clipped = truncateToWidth(text, width, "…");
+	const w = visibleWidth(clipped);
+	return w < width ? clipped + " ".repeat(width - w) : clipped;
+}
+
+function leftRight(left: string, right: string, width: number): string {
+	if (width <= 0) return "";
+	const rW = visibleWidth(right);
+	if (rW === 0) return padLine(left, width);
+	if (rW >= width) return padLine(right, width);
+	const lRoom = Math.max(1, width - rW - 1);
+	const lClipped = truncateToWidth(left, lRoom, "…");
+	const gap = Math.max(1, width - visibleWidth(lClipped) - rW);
+	return lClipped + " ".repeat(gap) + right;
+}
+
+function formatAge(mtimeMs: number): string {
+	const diffSec = Math.max(0, Math.floor((Date.now() - mtimeMs) / 1000));
+	if (diffSec < 60) return "now";
+	const mins = Math.floor(diffSec / 60);
+	if (mins < 60) return `${mins}m`;
+	const hrs = Math.floor(mins / 60);
+	if (hrs < 24) return `${hrs}h`;
+	return `${Math.floor(hrs / 24)}d`;
+}
+
+function formatCountdownMs(ms: number): string | undefined {
+	if (!Number.isFinite(ms) || ms <= 0) return undefined;
+	const mins = Math.floor(ms / 60_000);
+	if (mins < 1) return "<1m";
+	const days = Math.floor(mins / 1440);
+	const hrs = Math.floor((mins % 1440) / 60);
+	const remMins = mins % 60;
+	if (days > 0) return hrs > 0 ? `${days}d${hrs}h` : `${days}d`;
+	if (hrs > 0) return remMins > 0 ? `${hrs}h${remMins}m` : `${hrs}h`;
+	return `${remMins}m`;
+}
+
+function fileIcon(name: string): { icon: string; role: "accent" | "warning" | "success" | "muted" | "error" | "text" } {
+	const lower = name.toLowerCase();
+	if (lower === "dockerfile" || lower.startsWith("dockerfile.")) return { icon: "", role: "accent" };
+	if (lower === "makefile" || lower === "justfile") return { icon: "", role: "warning" };
+	if (lower.startsWith(".git")) return { icon: "", role: "error" };
+	if (lower.startsWith(".env")) return { icon: "", role: "warning" };
+	if (lower === "license" || lower.startsWith("license.")) return { icon: "󰿃", role: "muted" };
+	switch (extname(lower)) {
+		case ".ts":
+		case ".tsx":
+		case ".mts":
+			return { icon: "", role: "accent" };
+		case ".js":
+		case ".jsx":
+		case ".mjs":
+		case ".cjs":
+			return { icon: "", role: "warning" };
+		case ".py":
+			return { icon: "", role: "accent" };
+		case ".lua":
+			return { icon: "", role: "accent" };
+		case ".json":
+		case ".jsonc":
+			return { icon: "", role: "warning" };
+		case ".md":
+		case ".mdx":
+			return { icon: "", role: "accent" };
+		case ".sh":
+		case ".bash":
+		case ".zsh":
+			return { icon: "", role: "success" };
+		case ".rs":
+			return { icon: "", role: "warning" };
+		case ".go":
+			return { icon: "", role: "accent" };
+		case ".c":
+		case ".h":
+			return { icon: "", role: "accent" };
+		case ".cc":
+		case ".cpp":
+		case ".hpp":
+			return { icon: "", role: "accent" };
+		case ".toml":
+		case ".yaml":
+		case ".yml":
+		case ".conf":
+		case ".ini":
+		case ".service":
+		case ".rules":
+			return { icon: "", role: "muted" };
+		case ".html":
+			return { icon: "", role: "error" };
+		case ".css":
+		case ".scss":
+			return { icon: "", role: "accent" };
+		case ".tsv":
+		case ".csv":
+		case ".txt":
+			return { icon: "󰈙", role: "muted" };
+		default:
+			return { icon: "󰈙", role: "muted" };
+	}
+}
+
+function cwdToSessionDir(cwd: string): string {
+	const slug = `--${cwd.replace(/^\/+/, "").replace(/[\/:\\]/g, "-")}--`;
+	return join(homedir(), ".pi", "agent", "sessions", slug);
+}
+
+function readHeadChunk(filePath: string, maxBytes = 8192): string {
+	let fd: number | undefined;
+	try {
+		fd = openSync(filePath, "r");
+		const buf = Buffer.alloc(maxBytes);
+		const n = readSync(fd, buf, 0, maxBytes, 0);
+		return buf.subarray(0, n).toString("utf8");
+	} catch {
+		return "";
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {
+				// ignore
+			}
+		}
+	}
+}
+
+function extractSessionTitle(filePath: string): string {
+	const chunk = readHeadChunk(filePath);
+	if (!chunk) return "(empty)";
+	let fallbackTitle = "";
+	for (const rawLine of chunk.split("\n")) {
+		if (!rawLine.trim()) continue;
+		try {
+			const obj = JSON.parse(rawLine) as Record<string, unknown>;
+			if (obj.type === "session_info" && typeof obj.name === "string" && obj.name.trim()) {
+				return obj.name.trim();
+			}
+			if (!fallbackTitle && obj.type === "message") {
+				const msg = obj.message as Record<string, unknown> | undefined;
+				if (msg?.role === "user") {
+					const content = msg.content;
+					if (typeof content === "string" && content.trim()) {
+						fallbackTitle = content.trim().replace(/\s+/g, " ");
+					} else if (Array.isArray(content)) {
+						for (const part of content) {
+							if (
+								part &&
+								typeof part === "object" &&
+								(part as Record<string, unknown>).type === "text" &&
+								typeof (part as Record<string, unknown>).text === "string"
+							) {
+								const t = ((part as Record<string, unknown>).text as string).trim().replace(/\s+/g, " ");
+								if (t) {
+									fallbackTitle = t;
+									break;
+								}
+							}
+						}
+					}
+				}
+			}
+		} catch {
+			// truncated final line expected
+		}
+	}
+	return fallbackTitle || basename(filePath, ".jsonl");
+}
+
+function loadProjectSessions(cwd: string, currentSessionId: string | undefined): SessionSummary[] {
+	const dir = cwdToSessionDir(cwd);
+	let entries: string[];
+	try {
+		entries = readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+	} catch {
+		return [];
+	}
+
+	const items: SessionSummary[] = [];
+	for (const name of entries) {
+		const full = join(dir, name);
+		try {
+			const st = statSync(full);
+			const idPart = name.replace(/\.jsonl$/, "").split("_").pop() ?? name;
+			items.push({
+				filePath: full,
+				id: idPart,
+				title: extractSessionTitle(full),
+				mtimeMs: st.mtimeMs,
+				isCurrent: Boolean(currentSessionId && (idPart === currentSessionId || name.includes(currentSessionId))),
+			});
+		} catch {
+			// skip unreadable
+		}
+	}
+	items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+	return items.slice(0, 30);
+}
+
+function runGit(cwd: string, args: string[]): Promise<string | undefined> {
+	return new Promise((resolve) => {
+		execFile(
+			"git",
+			["-c", "core.quotepath=false", ...args],
+			{ cwd, timeout: 2500, maxBuffer: 512 * 1024 },
+			(err, stdout) => {
+				if (err) resolve(undefined);
+				else resolve(stdout);
+			},
+		);
+	});
+}
+
+async function fetchGitSnapshot(cwd: string): Promise<GitSnapshot> {
+	const empty: GitSnapshot = {
+		isRepo: false,
+		branch: "",
+		ahead: 0,
+		behind: 0,
+		files: [],
+		byPath: new Map(),
+		dirtyDirs: new Set(),
+	};
+
+	const statusOut = await runGit(cwd, ["status", "--porcelain=v1", "-b"]);
+	if (statusOut === undefined) return empty;
+
+	const lines = statusOut.split("\n").filter((l) => l.length > 0);
+	let branch = "";
+	let ahead = 0;
+	let behind = 0;
+	const files: GitFileStatus[] = [];
+	const byPath = new Map<string, GitFileStatus>();
+	const dirtyDirs = new Set<string>();
+
+	for (const line of lines) {
+		if (line.startsWith("## ")) {
+			const header = line.slice(3);
+			const branchPart = header.split("...")[0] ?? "";
+			branch = branchPart.replace(/^No commits yet on /, "").trim();
+			const aheadMatch = /ahead (\d+)/.exec(header);
+			const behindMatch = /behind (\d+)/.exec(header);
+			if (aheadMatch) ahead = Number(aheadMatch[1]);
+			if (behindMatch) behind = Number(behindMatch[1]);
+			continue;
+		}
+		if (line.length < 4) continue;
+		const x = line[0];
+		const y = line[1];
+		let filePath = line.slice(3).trim();
+		if (filePath.includes(" -> ")) {
+			filePath = filePath.split(" -> ").pop() ?? filePath;
+		}
+		filePath = filePath.replace(/^"|"$/g, "");
+		const isUntrackedDir = filePath.endsWith("/");
+		const cleanPath = isUntrackedDir ? filePath.slice(0, -1) : filePath;
+		let code = "M";
+		if (x === "?" && y === "?") code = "?";
+		else if (x === "A" || y === "A") code = "A";
+		else if (x === "D" || y === "D") code = "D";
+		else if (x === "R" || y === "R") code = "R";
+
+		const item: GitFileStatus = { path: cleanPath, code, added: 0, deleted: 0 };
+		files.push(item);
+		byPath.set(cleanPath, item);
+		if (isUntrackedDir) dirtyDirs.add(cleanPath);
+
+		const parts = cleanPath.split("/");
+		for (let i = 1; i < parts.length; i++) {
+			dirtyDirs.add(parts.slice(0, i).join("/"));
+		}
+	}
+
+	const [unstaged, staged] = await Promise.all([
+		runGit(cwd, ["diff", "--numstat"]),
+		runGit(cwd, ["diff", "--cached", "--numstat"]),
+	]);
+
+	for (const output of [unstaged, staged]) {
+		if (!output) continue;
+		for (const row of output.split("\n")) {
+			const parts = row.split("\t");
+			if (parts.length < 3) continue;
+			const add = Number(parts[0]);
+			const del = Number(parts[1]);
+			const p = parts[2];
+			const target = byPath.get(p);
+			if (target) {
+				if (Number.isFinite(add)) target.added += add;
+				if (Number.isFinite(del)) target.deleted += del;
+			}
+		}
+	}
+
+	return { isRepo: true, branch, ahead, behind, files, byPath, dirtyDirs };
+}
+
+function listDirFiltered(dirPath: string, showHidden: boolean): { dirs: string[]; files: string[] } {
+	let dirents;
+	try {
+		dirents = readdirSync(dirPath, { withFileTypes: true });
+	} catch {
+		return { dirs: [], files: [] };
+	}
+
+	const dirs: string[] = [];
+	const files: string[] = [];
+	for (const d of dirents) {
+		if (!showHidden && d.name.startsWith(".")) continue;
+		if (d.isDirectory()) {
+			if (IGNORED_DIRS.has(d.name)) continue;
+			dirs.push(d.name);
+		} else if (d.isFile() || d.isSymbolicLink()) {
+			files.push(d.name);
+		}
+	}
+	dirs.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)); // case_sensitive like nvim-tree
+	files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+	return { dirs, files };
+}
+
+/** Builds an nvim-tree style tree with indent markers and `group_empty = true`. */
+function buildNvimTree(
+	cwd: string,
+	expandedDirs: ReadonlySet<string>,
+	showHidden: boolean,
+): TreeEntry[] {
+	const result: TreeEntry[] = [];
+
+	function walk(dirPath: string, depth: number, ancestorHasMore: boolean[]): void {
+		if (depth > MAX_DIR_DEPTH || result.length >= MAX_TREE_ENTRIES) return;
+		const { dirs, files } = listDirFiltered(dirPath, showHidden);
+		const total = dirs.length + files.length;
+
+		let idx = 0;
+		for (const name of dirs) {
+			if (result.length >= MAX_TREE_ENTRIES) return;
+			const isLast = idx === total - 1;
+			idx++;
+
+			// nvim-tree `group_empty = true`: collapse single-child empty folder chains
+			let full = join(dirPath, name);
+			let label = name;
+			let chainDepth = 0;
+			while (chainDepth < 4) {
+				const child = listDirFiltered(full, showHidden);
+				if (child.dirs.length === 1 && child.files.length === 0) {
+					const nextName = child.dirs[0];
+					full = join(full, nextName);
+					label = `${label}/${nextName}`;
+					chainDepth++;
+				} else {
+					break;
+				}
+			}
+
+			const rel = relative(cwd, full).split(sep).join("/");
+			result.push({
+				relPath: rel,
+				displayName: label,
+				isDir: true,
+				depth,
+				isLast,
+				ancestorHasMore,
+			});
+
+			if (expandedDirs.has(rel)) {
+				walk(full, depth + 1, [...ancestorHasMore, !isLast]);
+			}
+		}
+
+		for (const name of files) {
+			if (result.length >= MAX_TREE_ENTRIES) return;
+			const isLast = idx === total - 1;
+			idx++;
+			const full = join(dirPath, name);
+			const rel = relative(cwd, full).split(sep).join("/");
+			result.push({
+				relPath: rel,
+				displayName: name,
+				isDir: false,
+				depth,
+				isLast,
+				ancestorHasMore,
+			});
+		}
+	}
+
+	walk(cwd, 0, []);
+	return result;
+}
+
+async function fetchJsonWithTimeout(
+	url: string,
+	headers: Record<string, string>,
+	timeoutMs = 5000,
+): Promise<unknown | undefined> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		const res = await fetch(url, { headers, signal: controller.signal });
+		if (!res.ok) return undefined;
+		return await res.json();
+	} catch {
+		return undefined;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+async function fetchDeepSeekSummary(apiKey: string): Promise<QuotaProviderSummary | undefined> {
+	const raw = (await fetchJsonWithTimeout("https://api.deepseek.com/user/balance", {
+		Authorization: `Bearer ${apiKey}`,
+		Accept: "application/json",
+	})) as { balance_infos?: Array<{ currency?: string; total_balance?: string }> } | undefined;
+	const infos = raw?.balance_infos ?? [];
+	const chosen = infos.find((x) => Number(x.total_balance) > 0) ?? infos[0];
+	if (!chosen?.total_balance) return undefined;
+	const sym = chosen.currency === "CNY" ? "¥" : "$";
+	return {
+		id: "deepseek",
+		label: "DeepSeek",
+		kind: "balance",
+		balanceText: `${sym}${Number(chosen.total_balance).toFixed(2)}`,
+	};
+}
+
+async function fetchOpenRouterSummary(apiKey: string): Promise<QuotaProviderSummary | undefined> {
+	const raw = (await fetchJsonWithTimeout("https://openrouter.ai/api/v1/credits", {
+		Authorization: `Bearer ${apiKey}`,
+		Accept: "application/json",
+	})) as { data?: { total_credits?: number; total_usage?: number } } | undefined;
+	const d = raw?.data;
+	if (!d || typeof d.total_credits !== "number" || typeof d.total_usage !== "number") return undefined;
+	const left = Math.max(0, d.total_credits - d.total_usage);
+	return {
+		id: "openrouter",
+		label: "OpenRouter",
+		kind: "balance",
+		balanceText: `$${left.toFixed(2)}`,
+	};
+}
+
+async function fetchMoonshotSummary(apiKey: string): Promise<QuotaProviderSummary | undefined> {
+	const raw = (await fetchJsonWithTimeout("https://api.moonshot.cn/v1/users/me/balance", {
+		Authorization: `Bearer ${apiKey}`,
+		Accept: "application/json",
+	})) as { data?: { available_balance?: number } } | undefined;
+	const bal = raw?.data?.available_balance;
+	if (typeof bal !== "number") return undefined;
+	return {
+		id: "moonshot",
+		label: "Moonshot",
+		kind: "balance",
+		balanceText: `¥${bal.toFixed(2)}`,
+	};
+}
+
+async function fetchOpenCodeGoDirect(apiKey: string): Promise<QuotaProviderSummary | undefined> {
+	const raw = (await fetchJsonWithTimeout("https://opencode.ai/zen/go/v1/usage", {
+		Authorization: `Bearer ${apiKey}`,
+		Accept: "application/json",
+	})) as Record<string, unknown> | undefined;
+	if (!raw) return undefined;
+
+	const windows: UsageStatusWindow[] = [];
+	const now = Date.now();
+	const specs: Array<{ key: string; label: string; kind: string }> = [
+		{ key: "fiveHour", label: "5h", kind: "hourly" },
+		{ key: "weekly", label: "1w", kind: "weekly" },
+		{ key: "monthly", label: "1m", kind: "monthly" },
+	];
+	for (const s of specs) {
+		const bucket = raw[s.key] as Record<string, unknown> | undefined;
+		if (!bucket) continue;
+		const used =
+			typeof bucket.percent === "number"
+				? bucket.percent
+				: typeof bucket.usedPercent === "number"
+					? bucket.usedPercent
+					: undefined;
+		if (used === undefined) continue;
+		const resetSec =
+			typeof bucket.resetInSec === "number"
+				? bucket.resetInSec
+				: typeof bucket.resetsAt === "number"
+					? Math.max(0, bucket.resetsAt - Math.floor(now / 1000))
+					: undefined;
+		windows.push({
+			kind: s.kind,
+			label: s.label,
+			usedPercent: used,
+			remainingPercent: Math.max(0, 100 - used),
+			displayPercent: used,
+			resetCountdown: resetSec !== undefined ? formatCountdownMs(resetSec * 1000) : undefined,
+		});
+	}
+	if (windows.length === 0) return undefined;
+	return {
+		id: "opencode-go",
+		label: "Go",
+		kind: "subscription",
+		windows,
+	};
+}
+
+function providerShortLabel(providerId: string | undefined): string {
+	switch (providerId) {
+		case "opencode-go":
+			return "Go";
+		case "openai-codex":
+			return "Codex";
+		case "openai":
+			return "OpenAI";
+		case "anthropic":
+		case "claude-bridge":
+			return "Claude";
+		case "deepseek":
+			return "DeepSeek";
+		case "kimi-coding":
+			return "Kimi";
+		case "xai":
+			return "Grok";
+		case "google":
+		case "google-gemini-cli":
+			return "Gemini";
+		case "openrouter":
+			return "OpenRouter";
+		default:
+			return providerId ? providerId.slice(0, 10) : "Quota";
+	}
+}
+
+function renderProgressBar(usedPct: number, barWidth: number, theme: Theme): string {
+	const clamped = clamp(usedPct, 0, 100);
+	const filled = Math.round((clamped / 100) * barWidth);
+	const empty = Math.max(0, barWidth - filled);
+	const role = clamped >= 90 ? "error" : clamped >= 70 ? "warning" : "success";
+	return theme.fg(role, "█".repeat(filled)) + theme.fg("border", "░".repeat(empty));
+}
+
+class SidebarScroll extends ScrollView {
+	override scrollBy(lines: number): number {
+		super.scrollBy(lines);
+		return 0;
+	}
+}
+
+class VerticalRule implements Component {
+	private getTheme: () => Theme | undefined;
+	private getRows: () => number;
+	private isDragging: () => boolean;
+
+	constructor(
+		getTheme: () => Theme | undefined,
+		getRows: () => number,
+		isDragging: () => boolean,
+	) {
+		this.getTheme = getTheme;
+		this.getRows = getRows;
+		this.isDragging = isDragging;
+	}
+
+	render(_width: number): string[] {
+		const theme = this.getTheme();
+		const rows = Math.max(1, this.getRows());
+		const dragging = this.isDragging();
+		const role = dragging ? "accent" : "borderMuted";
+		const bar = dragging ? "┃" : "│";
+		const glyph = theme ? `${theme.fg(role, bar)} ` : `${bar} `;
+		return Array.from({ length: rows }, () => glyph);
+	}
+
+	invalidate(): void {}
+}
+
+class InteractivePane implements Component {
+	private build: (width: number) => Array<{ text: string; action?: RowAction }>;
+	private onAction: (action: RowAction, event: TuiMouseEvent, width: number) => void;
+	private actions: Array<RowAction | undefined> = [];
+	private lastWidth = 30;
+
+	constructor(
+		build: (width: number) => Array<{ text: string; action?: RowAction }>,
+		onAction: (action: RowAction, event: TuiMouseEvent, width: number) => void,
+	) {
+		this.build = build;
+		this.onAction = onAction;
+	}
+
+	render(width: number): string[] {
+		this.lastWidth = width;
+		const rows = this.build(width);
+		this.actions = rows.map((r) => r.action);
+		return rows.map((r) => padLine(r.text, width));
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) {
+			return undefined;
+		}
+		const action = this.actions[event.y];
+		if (!action) return undefined;
+		if (event.type === "press") return { handled: true, render: false };
+		if ((event.clickCount ?? 1) === 1) this.onAction(action, event, this.lastWidth);
+		return { handled: true, render: true };
+	}
+
+	invalidate(): void {}
+}
+
+function unwrapStale(root: Component): Component {
+	let current = root;
+	const seen = new Set<Component>();
+	while (current && !seen.has(current)) {
+		seen.add(current);
+		const orig = (current as SidebarRoot)[ORIGINAL_SYM];
+		if (!orig) break;
+		current = orig;
+	}
+	return current;
+}
+
+export default function nvimSidebarExtension(pi: ExtensionAPI): void {
+	const instanceId = `nvim-sidebar-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+	const saved = loadState();
+
+	let enabled = true;
+	let desiredWidth = clamp(
+		typeof saved.width === "number" ? Math.round(saved.width) : DEFAULT_WIDTH,
+		MIN_WIDTH,
+		MAX_WIDTH,
+	);
+	let showHidden = typeof saved.showHidden === "boolean" ? saved.showHidden : false;
+	let activeTab: SidebarTab = "files";
+	const expandedDirs = new Set<string>();
+	const expandedQuotaProviders = new Set<string>();
+
+	let activeCtx: ExtensionContext | undefined;
+	let activeTui: ViewportLike | undefined;
+	let activeTheme: Theme | undefined;
+	let mountedWrapper: SidebarRoot | undefined;
+	let syncScheduled = false;
+	let unsubInput: (() => void) | undefined;
+	let mouseResizeHandler: ((data: string) => { consume: boolean } | undefined) | undefined;
+
+	// Mouse drag resize state
+	let draggingDivider = false;
+	let currentRenderedWidth = 0;
+
+	let gitState: GitSnapshot = {
+		isRepo: false,
+		branch: "",
+		ahead: 0,
+		behind: 0,
+		files: [],
+		byPath: new Map(),
+		dirtyDirs: new Set(),
+	};
+	let fileTree: TreeEntry[] = [];
+	let sessions: SessionSummary[] = [];
+
+	// Quota & Balance state
+	let activeUsageEvent: UsageStatusEvent | undefined;
+	let extraQuotas: QuotaProviderSummary[] = [];
+	let quotaInitialized = false;
+
+	let gitTimer: ReturnType<typeof setInterval> | undefined;
+	let quotaTimer: ReturnType<typeof setInterval> | undefined;
+	let refreshDebounce: ReturnType<typeof setTimeout> | undefined;
+
+	function persistPrefs(): void {
+		saveState({ width: desiredWidth, showHidden });
+	}
+
+	function requestRender(): void {
+		try {
+			activeTui?.requestRender();
+		} catch {
+			// ignore
+		}
+	}
+
+	function rebuildTree(): void {
+		if (!activeCtx) return;
+		fileTree = buildNvimTree(activeCtx.cwd, expandedDirs, showHidden);
+	}
+
+	async function refreshGitAndTree(): Promise<void> {
+		const ctx = activeCtx;
+		if (!ctx || ctx.mode !== "tui") return;
+		const nextGit = await fetchGitSnapshot(ctx.cwd);
+		if (activeCtx?.cwd !== ctx.cwd) return;
+		gitState = nextGit;
+		rebuildTree();
+		sessions = loadProjectSessions(ctx.cwd, ctx.sessionManager.getSessionId());
+		requestRender();
+	}
+
+	function scheduleRefresh(delayMs = 250): void {
+		if (refreshDebounce) clearTimeout(refreshDebounce);
+		refreshDebounce = setTimeout(() => {
+			refreshDebounce = undefined;
+			void refreshGitAndTree();
+		}, delayMs);
+	}
+
+	async function refreshAllQuotas(): Promise<void> {
+		const auth = loadAuthMap();
+		const activeProvider = activeCtx?.model?.provider;
+		const results: QuotaProviderSummary[] = [];
+		const tasks: Array<Promise<void>> = [];
+
+		// 1. DeepSeek official API key (auth.json or env)
+		const dsKey = auth.deepseek?.key?.trim() || process.env.DEEPSEEK_API_KEY?.trim();
+		if (dsKey) {
+			tasks.push(
+				fetchDeepSeekSummary(dsKey).then((s) => {
+					if (s) results.push(s);
+				}),
+			);
+		}
+
+		// 2. OpenRouter official API key
+		const orKey = auth.openrouter?.key?.trim() || process.env.OPENROUTER_API_KEY?.trim();
+		if (orKey) {
+			tasks.push(
+				fetchOpenRouterSummary(orKey).then((s) => {
+					if (s) results.push(s);
+				}),
+			);
+		}
+
+		// 3. Moonshot official API key
+		const msKey = auth.moonshot?.key?.trim() || process.env.MOONSHOT_API_KEY?.trim();
+		if (msKey) {
+			tasks.push(
+				fetchMoonshotSummary(msKey).then((s) => {
+					if (s) results.push(s);
+				}),
+			);
+		}
+
+		// 4. OpenCode Go when NOT the currently active model provider (active one comes from @specode/pi-subscription-usage)
+		const goKey = auth["opencode-go"]?.key?.trim() || process.env.OPENCODE_API_KEY?.trim();
+		if (goKey && activeProvider !== "opencode-go") {
+			tasks.push(
+				fetchOpenCodeGoDirect(goKey).then((s) => {
+					if (s) results.push(s);
+				}),
+			);
+		}
+
+		// 5. Other configured API-key providers without public balance endpoints
+		const handledIds = new Set(["deepseek", "openrouter", "moonshot", "opencode-go"]);
+		if (activeUsageEvent?.status === "ready" && activeUsageEvent.providerId) {
+			handledIds.add(activeUsageEvent.providerId);
+		}
+		for (const [provId, entry] of Object.entries(auth)) {
+			if (handledIds.has(provId)) continue;
+			if (entry?.type === "api_key" && entry.key) {
+				results.push({
+					id: provId,
+					label: providerShortLabel(provId),
+					kind: "apikey",
+					detailText: "API key",
+				});
+			}
+		}
+
+		await Promise.all(tasks);
+		// Stable ordering: subscriptions -> balances -> api keys
+		const order = { subscription: 0, balance: 1, apikey: 2 };
+		results.sort((a, b) => order[a.kind] - order[b.kind] || a.label.localeCompare(b.label));
+		extraQuotas = results;
+		quotaInitialized = true;
+		requestRender();
+	}
+
+	function handleRowAction(action: RowAction, event: TuiMouseEvent, width: number): void {
+		if (action.kind === "header-click") {
+			void refreshGitAndTree();
+			void refreshAllQuotas();
+			return;
+		}
+		if (action.kind === "tab-bar") {
+			// Hit-test exact tab region: " Files  Git(N)  Sess      .* "
+			if (event.x >= width - 4) {
+				showHidden = !showHidden;
+				persistPrefs();
+				rebuildTree();
+				requestRender();
+				return;
+			}
+			if (event.x <= 6) {
+				activeTab = "files";
+			} else if (event.x <= 15) {
+				activeTab = "git";
+			} else {
+				activeTab = "sessions";
+				if (activeCtx) {
+					sessions = loadProjectSessions(activeCtx.cwd, activeCtx.sessionManager.getSessionId());
+				}
+			}
+			requestRender();
+			return;
+		}
+		if (action.kind === "toggle-dir") {
+			if (expandedDirs.has(action.relPath)) expandedDirs.delete(action.relPath);
+			else expandedDirs.add(action.relPath);
+			rebuildTree();
+			requestRender();
+			return;
+		}
+		if (action.kind === "pick-file") {
+			if (!activeCtx) return;
+			const current = activeCtx.ui.getEditorText();
+			if (!current.trim()) {
+				activeCtx.ui.setEditorText(`/view ${action.relPath}`);
+				activeCtx.ui.notify(`Press Enter to view ${action.relPath}`, "info");
+			} else {
+				const sepSpace = current.endsWith(" ") ? "" : " ";
+				activeCtx.ui.setEditorText(`${current}${sepSpace}@${action.relPath} `);
+			}
+			return;
+		}
+		if (action.kind === "open-sessions") {
+			if (!activeCtx) return;
+			activeCtx.ui.setEditorText("/sessions");
+			activeCtx.ui.notify("Press Enter to switch project session", "info");
+			return;
+		}
+		if (action.kind === "toggle-quota-provider") {
+			if (expandedQuotaProviders.has(action.providerId)) {
+				expandedQuotaProviders.delete(action.providerId);
+			} else {
+				expandedQuotaProviders.add(action.providerId);
+			}
+			requestRender();
+			return;
+		}
+		if (action.kind === "refresh-quota") {
+			void refreshAllQuotas();
+			activeCtx?.ui.notify("Quota refreshed (/usage for full breakdown)", "info");
+		}
+	}
+
+	function buildHeaderRows(width: number): Array<{ text: string; action?: RowAction }> {
+		const theme = activeTheme;
+		if (!theme || width < 10) return [];
+		const cwd = activeCtx?.cwd ?? "";
+		const projName = basename(cwd) || cwd;
+
+		let branchStr = "";
+		if (gitState.isRepo && gitState.branch) {
+			const arrows =
+				(gitState.ahead > 0 ? `↑${gitState.ahead}` : "") +
+				(gitState.behind > 0 ? `↓${gitState.behind}` : "");
+			branchStr = theme.fg("success", ` ${gitState.branch}${arrows ? ` ${arrows}` : ""}`);
+		}
+
+		const row1 = leftRight(
+			" " + theme.bold(theme.fg("accent", `󰙅 ${projName}`)),
+			branchStr ? `${branchStr} ` : "",
+			width,
+		);
+
+		const filesTab =
+			activeTab === "files"
+				? theme.bold(theme.fg("accent", "Files"))
+				: theme.fg("dim", "Files");
+		const gitCount = gitState.files.length;
+		const gitText = gitCount > 0 ? `Git(${gitCount})` : "Git";
+		const gitTab =
+			activeTab === "git"
+				? theme.bold(theme.fg("warning", gitText))
+				: gitCount > 0
+					? theme.fg("muted", gitText)
+					: theme.fg("dim", gitText);
+		const sessTab =
+			activeTab === "sessions"
+				? theme.bold(theme.fg("accent", "Sess"))
+				: theme.fg("dim", "Sess");
+		const hiddenBadge = showHidden ? theme.fg("accent", ".* ") : theme.fg("dim", ".* ");
+
+		const row2 = leftRight(` ${filesTab}  ${gitTab}  ${sessTab}`, hiddenBadge, width);
+		const rule = theme.fg("borderMuted", "─".repeat(width));
+
+		return [
+			{ text: row1, action: { kind: "header-click" } },
+			{ text: row2, action: { kind: "tab-bar" } },
+			{ text: rule },
+		];
+	}
+
+	function statusColorRole(code: string): "warning" | "success" | "error" | "accent" {
+		if (code === "A" || code === "?") return "success";
+		if (code === "D") return "error";
+		if (code === "R") return "accent";
+		return "warning";
+	}
+
+	function buildBodyRows(width: number): Array<{ text: string; action?: RowAction }> {
+		const theme = activeTheme;
+		if (!theme || width < 10) return [];
+		const out: Array<{ text: string; action?: RowAction }> = [];
+
+		// Sessions tab
+		if (activeTab === "sessions") {
+			if (sessions.length === 0) {
+				out.push({ text: " " + theme.fg("dim", "No saved sessions yet") });
+			} else {
+				for (const s of sessions) {
+					const dot = s.isCurrent ? theme.fg("success", "●") : theme.fg("dim", "○");
+					const age = theme.fg("dim", formatAge(s.mtimeMs));
+					const label = s.isCurrent
+						? theme.bold(theme.fg("text", s.title))
+						: theme.fg("text", s.title);
+					out.push({
+						text: leftRight(` ${dot} ${label}`, `${age} `, width),
+						action: { kind: "open-sessions" },
+					});
+				}
+			}
+			out.push({ text: "" });
+			out.push({
+				text: " " + theme.fg("dim", "Run /sessions to switch"),
+				action: { kind: "open-sessions" },
+			});
+			return out;
+		}
+
+		// Git changes-only tab
+		if (activeTab === "git") {
+			if (!gitState.isRepo) {
+				out.push({ text: " " + theme.fg("dim", "Not a git repository") });
+				return out;
+			}
+			if (gitState.files.length === 0) {
+				out.push({ text: " " + theme.fg("success", "✓ Working tree clean") });
+				return out;
+			}
+			for (const f of gitState.files.slice(0, 80)) {
+				const role = statusColorRole(f.code);
+				const badge = theme.fg(role, f.code);
+				const base = basename(f.path);
+				const parent = dirname(f.path);
+				const parentHint = parent && parent !== "." ? theme.fg("dim", ` ${parent}`) : "";
+				const statParts: string[] = [];
+				if (f.added > 0) statParts.push(theme.fg("success", `+${f.added}`));
+				if (f.deleted > 0) statParts.push(theme.fg("error", `-${f.deleted}`));
+				const rightStat = statParts.length > 0 ? `${statParts.join(" ")} ` : " ";
+				out.push({
+					text: leftRight(` ${badge} ${theme.fg(role, base)}${parentHint}`, rightStat, width),
+					action: { kind: "pick-file", relPath: f.path },
+				});
+			}
+			return out;
+		}
+
+		// Default `Files` tab: pure nvim-tree style Explorer (with inline git name coloring + indent guides)
+		if (fileTree.length === 0) {
+			out.push({ text: " " + theme.fg("dim", "(empty directory)") });
+			return out;
+		}
+
+		for (const entry of fileTree) {
+			// Indent markers matching nvim-tree (`│`, `└`, ` `)
+			let guide = " ";
+			for (let d = 0; d < entry.ancestorHasMore.length; d++) {
+				guide += entry.ancestorHasMore[d] ? theme.fg("borderMuted", "│ ") : "  ";
+			}
+			if (entry.depth > 0) {
+				guide += theme.fg("borderMuted", entry.isLast ? "└ " : "│ ");
+			}
+
+			if (entry.isDir) {
+				const open = expandedDirs.has(entry.relPath);
+				const arrow = theme.fg("dim", open ? "" : "");
+				const folderGlyph = open ? "󰝰" : "󰉋";
+				const dirty = gitState.dirtyDirs.has(entry.relPath);
+				const dirRole = dirty ? "warning" : "accent";
+				const dirIcon = theme.fg(dirRole, folderGlyph);
+				const dirName = theme.fg(dirty ? "warning" : "text", entry.displayName);
+				const rightMark = dirty ? theme.fg("warning", "● ") : " ";
+				out.push({
+					text: leftRight(`${guide}${arrow} ${dirIcon} ${dirName}`, rightMark, width),
+					action: { kind: "toggle-dir", relPath: entry.relPath },
+				});
+			} else {
+				const st = gitState.byPath.get(entry.relPath);
+				const fi = fileIcon(entry.displayName);
+				const iconStyled = theme.fg(st ? statusColorRole(st.code) : fi.role, fi.icon);
+				const nameStyled = st
+					? theme.fg(statusColorRole(st.code), entry.displayName)
+					: theme.fg("text", entry.displayName);
+				const rightMark = st ? theme.fg(statusColorRole(st.code), `${st.code} `) : " ";
+				out.push({
+					text: leftRight(`${guide}  ${iconStyled} ${nameStyled}`, rightMark, width),
+					action: { kind: "pick-file", relPath: entry.relPath },
+				});
+			}
+		}
+
+		return out;
+	}
+
+	function buildQuotaRows(width: number): Array<{ text: string; action?: RowAction }> {
+		const theme = activeTheme;
+		if (!theme || width < 10) return [];
+		const out: Array<{ text: string; action?: RowAction }> = [];
+
+		// Gather active subscription + all other configured providers
+		const activeProvId = activeUsageEvent?.status === "ready" ? activeUsageEvent.providerId : undefined;
+		const activeSub: QuotaProviderSummary | undefined =
+			activeProvId && activeUsageEvent?.windows && activeUsageEvent.windows.length > 0
+				? {
+						id: activeProvId,
+						label: providerShortLabel(activeProvId),
+						kind: "subscription",
+						windows: activeUsageEvent.windows,
+					}
+				: undefined;
+
+		const allProviders: QuotaProviderSummary[] = [];
+		if (activeSub) allProviders.push(activeSub);
+		for (const p of extraQuotas) {
+			if (p.id !== activeProvId) allProviders.push(p);
+		}
+
+		// Divider header
+		const headerTitle = "Quota";
+		const fillLen = Math.max(0, width - visibleWidth(`─ ${headerTitle} `));
+		out.push({
+			text:
+				theme.fg("borderMuted", "─ ") +
+				theme.bold(theme.fg("muted", headerTitle)) +
+				" " +
+				theme.fg("borderMuted", "─".repeat(fillLen)),
+			action: { kind: "refresh-quota" },
+		});
+
+		if (allProviders.length === 0) {
+			const msg = quotaInitialized ? "Run /usage to inspect" : "Loading quota…";
+			out.push({ text: " " + theme.fg("dim", msg), action: { kind: "refresh-quota" } });
+			return out;
+		}
+
+		const barW = width >= 30 ? 8 : width >= 25 ? 6 : 4;
+
+		for (const prov of allProviders) {
+			if (prov.kind === "subscription" && prov.windows && prov.windows.length > 0) {
+				const isActive = prov.id === activeProvId;
+				const isExpanded = isActive || expandedQuotaProviders.has(prov.id);
+
+				if (!isExpanded) {
+					// Compact 1-line summary for secondary subscription plans
+					const summary = prov.windows
+						.slice(0, 2)
+						.map((w) => {
+							const pct = Math.round(w.usedPercent);
+							const r = pct >= 90 ? "error" : pct >= 70 ? "warning" : "muted";
+							return `${theme.fg("dim", w.label)} ${theme.fg(r, `${pct}%`)}`;
+						})
+						.join(" ");
+					out.push({
+						text: leftRight(" " + theme.fg("dim", `▸ ${prov.label}`), `${summary} `, width),
+						action: { kind: "toggle-quota-provider", providerId: prov.id },
+					});
+					continue;
+				}
+
+				// Expanded subscription provider with full progress bars
+				const badge = isActive ? theme.fg("accent", `● ${prov.label}`) : theme.fg("muted", `▾ ${prov.label}`);
+				out.push({
+					text: " " + theme.bold(badge),
+					action: { kind: "toggle-quota-provider", providerId: prov.id },
+				});
+				for (const w of prov.windows.slice(0, 3)) {
+					const usedPct = Math.round(w.usedPercent);
+					const bar = renderProgressBar(usedPct, barW, theme);
+					const pctRole = usedPct >= 90 ? "error" : usedPct >= 70 ? "warning" : "muted";
+					const pctStr = theme.fg(pctRole, `${usedPct}%`);
+					const resetStr = w.resetCountdown ? theme.fg("dim", ` ${w.resetCountdown}`) : "";
+					const lbl = theme.fg("dim", w.label.padEnd(2));
+					out.push({
+						text: leftRight(` ${lbl} ${bar}`, `${pctStr}${resetStr} `, width),
+					});
+				}
+			} else if (prov.kind === "balance" && prov.balanceText) {
+				out.push({
+					text: leftRight(
+						" " + theme.fg("muted", prov.label),
+						theme.fg("success", `${prov.balanceText} `),
+						width,
+					),
+					action: { kind: "refresh-quota" },
+				});
+			} else if (prov.kind === "apikey" && prov.detailText) {
+				out.push({
+					text: leftRight(
+						" " + theme.fg("dim", prov.label),
+						theme.fg("dim", `${prov.detailText} `),
+						width,
+					),
+				});
+			}
+		}
+
+		return out;
+	}
+
+	function createSidebarColumn(): VStack {
+		const header = new SidebarScroll(
+			new InteractivePane(buildHeaderRows, handleRowAction),
+			{ follow: "none", primary: false, scrollbar: "hidden" },
+		);
+		const body = new SidebarScroll(
+			new InteractivePane(buildBodyRows, handleRowAction),
+			{ follow: "none", primary: false, scrollbar: "auto" },
+		);
+		const quota = new SidebarScroll(
+			new InteractivePane(buildQuotaRows, handleRowAction),
+			{ follow: "none", primary: false, scrollbar: "hidden" },
+		);
+		return new VStack([
+			{ component: header, basis: "auto", grow: 0, shrink: 0 },
+			{ component: body, basis: 0, grow: 1, shrink: 1 },
+			{ component: quota, basis: "auto", grow: 0, shrink: 0 },
+		]);
+	}
+
+	function installSelectionAdapter(tui: ViewportLike): void {
+		const host = tui as SelectionAdapterHost & Record<symbol, unknown>;
+		if (host[SELECTION_ADAPTER_SYM]) return;
+		const getMethod = findPropertyOwner(tui, "getSelectionColumns");
+		const applyMethod = findPropertyOwner(tui, "applySelection");
+		if (!getMethod || !applyMethod) return;
+		if (typeof getMethod.descriptor.value !== "function" || typeof applyMethod.descriptor.value !== "function") return;
+		const originalGet = getMethod.descriptor.value as GetSelectionColumnsFn;
+		const originalApply = applyMethod.descriptor.value as ApplySelectionFn;
+
+		const wrappedGet: GetSelectionColumnsFn = function (
+			this: SelectionAdapterHost,
+			line,
+			row,
+			selection,
+			minColumn,
+			maxColumn,
+		): SelectionColumnsResult {
+			const columns = originalGet.call(this, line, row, selection, minColumn, maxColumn);
+			if (selection?.start?.scrollView || this.hasOverlay?.()) return columns;
+			const leftOffset = currentRenderedWidth > 0 ? currentRenderedWidth + 2 : 0;
+			if (leftOffset <= 0) return columns;
+			if (selection?.start?.column !== undefined && selection.start.column < leftOffset) return columns;
+			return {
+				start: Math.max(columns.start, leftOffset),
+				end: Math.max(columns.end, leftOffset),
+			};
+		};
+
+		const wrappedApply: ApplySelectionFn = function (
+			this: SelectionAdapterHost,
+			screen: string[],
+			layout: unknown,
+		): string[] {
+			const selected = originalApply.call(this, screen, layout);
+			const leftOffset = currentRenderedWidth > 0 ? currentRenderedWidth + 2 : 0;
+			if (leftOffset <= 0 || this.hasOverlay?.()) return selected;
+			for (let row = 0; row < selected.length; row++) {
+				const screenLine = screen[row];
+				const selectedLine = selected[row];
+				if (screenLine === undefined || selectedLine === undefined || selectedLine === screenLine) continue;
+				selected[row] = compositeTuiLine(
+					selectedLine,
+					sliceByColumn(screenLine, 0, leftOffset, true),
+					0,
+					leftOffset,
+					this.terminal.columns,
+				);
+			}
+			return selected;
+		};
+
+		const record: SelectionAdapterRecord = {
+			ownGetDescriptor: Object.getOwnPropertyDescriptor(tui, "getSelectionColumns"),
+			ownApplyDescriptor: Object.getOwnPropertyDescriptor(tui, "applySelection"),
+		};
+		host[SELECTION_ADAPTER_SYM] = record;
+		host.getSelectionColumns = wrappedGet;
+		host.applySelection = wrappedApply;
+	}
+
+	function restoreSelectionAdapter(tui: ViewportLike): void {
+		const host = tui as SelectionAdapterHost & Record<symbol, unknown>;
+		const record = host[SELECTION_ADAPTER_SYM] as SelectionAdapterRecord | undefined;
+		if (!record) return;
+		if (record.ownGetDescriptor) {
+			Object.defineProperty(tui, "getSelectionColumns", record.ownGetDescriptor);
+		} else {
+			delete host.getSelectionColumns;
+		}
+		if (record.ownApplyDescriptor) {
+			Object.defineProperty(tui, "applySelection", record.ownApplyDescriptor);
+		} else {
+			delete host.applySelection;
+		}
+		delete host[SELECTION_ADAPTER_SYM];
+	}
+
+	function restoreLayout(): void {
+		const tui = activeTui;
+		const wrapper = mountedWrapper;
+		mountedWrapper = undefined;
+		currentRenderedWidth = 0;
+		if (tui) restoreSelectionAdapter(tui);
+		if (!tui || !wrapper) return;
+		const orig = wrapper[ORIGINAL_SYM];
+		try {
+			if (isViewportTUI(tui) && tui.layoutRoot === wrapper && orig) {
+				tui.setLayoutRoot(orig);
+			}
+		} catch {
+			// ignore
+		}
+	}
+
+	function syncLayout(): void {
+		syncScheduled = false;
+		const tui = activeTui;
+		if (!tui || !isViewportTUI(tui)) return;
+
+		if (!enabled) {
+			restoreLayout();
+			return;
+		}
+
+		const root = tui.layoutRoot;
+		if (!root) return;
+		if (!(root instanceof VStack || root instanceof HStack)) return;
+		if (mountedWrapper && root === mountedWrapper) return;
+
+		const base = unwrapStale(root);
+		const normalCol = createSidebarColumn();
+		const compactCol = createSidebarColumn();
+		const divider = new VerticalRule(
+			() => activeTheme,
+			() => activeTui?.terminal.rows ?? 24,
+			() => draggingDivider,
+		);
+
+		const showNormal = ({ width }: { width: number }) => {
+			const ok = enabled && width >= desiredWidth + 2 + MIN_MAIN_WIDTH;
+			if (ok) currentRenderedWidth = desiredWidth;
+			return ok;
+		};
+		const showCompact = ({ width }: { width: number }) => {
+			const ok =
+				enabled &&
+				width >= COMPACT_WIDTH + 2 + MIN_MAIN_WIDTH &&
+				width < desiredWidth + 2 + MIN_MAIN_WIDTH;
+			if (ok) currentRenderedWidth = COMPACT_WIDTH;
+			return ok;
+		};
+		const showDivider = ({ width }: { width: number }) => {
+			const ok = showNormal({ width }) || showCompact({ width });
+			if (!ok) currentRenderedWidth = 0;
+			return ok;
+		};
+
+		const wrapper: SidebarRoot = new HStack([
+			{ component: normalCol, basis: desiredWidth, grow: 0, shrink: 0, visible: showNormal },
+			{ component: compactCol, basis: COMPACT_WIDTH, grow: 0, shrink: 0, visible: showCompact },
+			{ component: divider, basis: 2, grow: 0, shrink: 0, visible: showDivider },
+			{ component: base, basis: 0, grow: 1, shrink: 1 },
+		]);
+		wrapper[OWNER_SYM] = instanceId;
+		wrapper[ORIGINAL_SYM] = base;
+
+		mountedWrapper = wrapper;
+		tui.setLayoutRoot(wrapper);
+		installSelectionAdapter(tui);
+	}
+
+	function scheduleSync(): void {
+		if (syncScheduled) return;
+		syncScheduled = true;
+		queueMicrotask(() => syncLayout());
+	}
+
+	function remountLayout(): void {
+		restoreLayout();
+		scheduleSync();
+	}
+
+	function setWidthAndRemount(nextWidth: number, persist = true): void {
+		const termCols = activeTui?.terminal.columns ?? 140;
+		const maxFit = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, termCols - MIN_MAIN_WIDTH - 2));
+		const clamped = clamp(Math.round(nextWidth), MIN_WIDTH, maxFit);
+		if (clamped === desiredWidth) return;
+		desiredWidth = clamped;
+		if (persist) persistPrefs();
+		enabled = true;
+		remountLayout();
+		currentRenderedWidth = clamped;
+		requestRender();
+	}
+
+	function attachMouseResize(ctx: ExtensionContext): void {
+		unsubInput?.();
+		unsubInput = undefined;
+		mouseResizeHandler = undefined;
+		if (ctx.mode !== "tui") return;
+		const handler = (data: string): { consume: boolean } | undefined => {
+			if (!enabled || (!draggingDivider && currentRenderedWidth <= 0)) return undefined;
+			const m = SGR_MOUSE_RE.exec(data);
+			if (!m) return undefined;
+			const btn = Number(m[1]);
+			const x = Number(m[2]);
+			const release = m[4] === "m";
+			const motion = (btn & 32) !== 0;
+			const wheel = (btn & 64) !== 0;
+			const baseBtn = btn & 3;
+			if (wheel) return undefined;
+
+			// Press on divider column (width+1 or width+2)
+			if (!draggingDivider && !release && !motion && baseBtn === 0) {
+				if (x === currentRenderedWidth + 1 || x === currentRenderedWidth + 2) {
+					draggingDivider = true;
+					requestRender();
+					return { consume: true };
+				}
+				return undefined;
+			}
+
+			if (draggingDivider) {
+				if (release) {
+					draggingDivider = false;
+					persistPrefs();
+					requestRender();
+					return { consume: true };
+				}
+				if (motion) {
+					setWidthAndRemount(x - 1, false);
+					return { consume: true };
+				}
+				return undefined;
+			}
+			return undefined;
+		};
+		const listeners = (activeTui as unknown as { inputListeners?: Set<unknown> })?.inputListeners;
+		const before = listeners instanceof Set ? new Set(listeners) : undefined;
+		unsubInput = ctx.ui.onTerminalInput(handler);
+		let registered: unknown = handler;
+		if (listeners instanceof Set && before) {
+			for (const entry of listeners) {
+				if (!before.has(entry)) {
+					registered = entry;
+					break;
+				}
+			}
+		}
+		mouseResizeHandler = registered as (data: string) => { consume: boolean } | undefined;
+		prioritizeInputHandler(activeTui, registered);
+	}
+
+	function attachProbe(ctx: ExtensionContext): void {
+		activeCtx = ctx;
+		if (ctx.mode !== "tui") return;
+		ctx.ui.setWidget("nvim-sidebar-probe", (tui, theme) => {
+			activeTui = tui as ViewportLike;
+			activeTheme = theme;
+			attachMouseResize(ctx);
+			scheduleSync();
+			return {
+				render(): string[] {
+					if (
+						enabled &&
+						activeTui &&
+						isViewportTUI(activeTui) &&
+						activeTui.layoutRoot !== mountedWrapper
+					) {
+						scheduleSync();
+					}
+					return [];
+				},
+				invalidate() {},
+				dispose() {
+					restoreLayout();
+				},
+			};
+		});
+	}
+
+	function startTimers(): void {
+		stopTimers();
+		gitTimer = setInterval(() => {
+			if (enabled && activeCtx?.mode === "tui") {
+				void refreshGitAndTree();
+			}
+		}, GIT_POLL_MS);
+		gitTimer.unref?.();
+
+		quotaTimer = setInterval(() => {
+			if (activeCtx?.mode === "tui") {
+				void refreshAllQuotas();
+			}
+		}, QUOTA_POLL_MS);
+		quotaTimer.unref?.();
+	}
+
+	function stopTimers(): void {
+		if (gitTimer) clearInterval(gitTimer);
+		if (quotaTimer) clearInterval(quotaTimer);
+		if (refreshDebounce) clearTimeout(refreshDebounce);
+		gitTimer = undefined;
+		quotaTimer = undefined;
+		refreshDebounce = undefined;
+	}
+
+	// Subscribe to @specode/pi-subscription-usage live events
+	pi.events.on(USAGE_STATUS_EVENT, (payload: unknown) => {
+		if (!payload || typeof payload !== "object") return;
+		const evt = payload as UsageStatusEvent;
+		if (evt.v !== 1) return;
+		activeUsageEvent = evt;
+		quotaInitialized = true;
+		requestRender();
+	});
+
+	pi.on("session_start", async (_event, ctx) => {
+		attachProbe(ctx);
+		if (ctx.mode !== "tui") return;
+		startTimers();
+		void refreshGitAndTree();
+		void refreshAllQuotas();
+	});
+
+	pi.on("session_switch", async (_event, ctx) => {
+		activeCtx = ctx;
+		expandedDirs.clear();
+		attachProbe(ctx);
+		if (ctx.mode !== "tui") return;
+		void refreshGitAndTree();
+		void refreshAllQuotas();
+	});
+
+	pi.on("model_select", async (_event, ctx) => {
+		activeCtx = ctx;
+		if (ctx.mode !== "tui") return;
+		void refreshAllQuotas();
+	});
+
+	pi.on("tool_result", async (event, ctx) => {
+		if (ctx.mode !== "tui") return;
+		const name = event.toolName;
+		if (name === "write" || name === "edit" || name === "bash" || name === "codemode") {
+			scheduleRefresh(300);
+		}
+	});
+
+	pi.on("agent_end", async (_event, ctx) => {
+		if (ctx.mode !== "tui") return;
+		scheduleRefresh(200);
+	});
+
+	pi.on("session_shutdown", async () => {
+		stopTimers();
+		unsubInput?.();
+		unsubInput = undefined;
+		mouseResizeHandler = undefined;
+		draggingDivider = false;
+		restoreLayout();
+		activeTui = undefined;
+		activeCtx = undefined;
+	});
+
+	// Toggle sidebar (Alt+E)
+	pi.registerShortcut("alt+e", {
+		description: "Toggle left Neovim-style file & quota sidebar",
+		handler: async (ctx) => {
+			if (ctx.mode !== "tui") return;
+			enabled = !enabled;
+			scheduleSync();
+			requestRender();
+		},
+	});
+
+	// Resize sidebar like Neovim vertical resize ±2 (Ctrl+Alt+Left / Ctrl+Alt+Right)
+	pi.registerShortcut("ctrl+alt+left", {
+		description: "Shrink left sidebar width (-2 cols)",
+		handler: async (ctx) => {
+			if (ctx.mode !== "tui" || !enabled) return;
+			setWidthAndRemount(desiredWidth - 2, true);
+		},
+	});
+
+	pi.registerShortcut("ctrl+alt+right", {
+		description: "Widen left sidebar width (+2 cols)",
+		handler: async (ctx) => {
+			if (ctx.mode !== "tui" || !enabled) return;
+			setWidthAndRemount(desiredWidth + 2, true);
+		},
+	});
+
+	pi.registerCommand("sidebar", {
+		description: "Control left sidebar: on|off|toggle|files|git|sessions|hidden|width <22-56>|refresh",
+		handler: async (args, ctx) => {
+			if (ctx.mode !== "tui") return;
+			const parts = (args ?? "").trim().split(/\s+/).filter(Boolean);
+			const sub = (parts[0] ?? "toggle").toLowerCase();
+
+			if (sub === "on") {
+				enabled = true;
+				scheduleSync();
+			} else if (sub === "off") {
+				enabled = false;
+				scheduleSync();
+			} else if (sub === "toggle") {
+				enabled = !enabled;
+				scheduleSync();
+			} else if (sub === "files") {
+				activeTab = "files";
+				enabled = true;
+				scheduleSync();
+			} else if (sub === "git") {
+				activeTab = "git";
+				enabled = true;
+				scheduleSync();
+			} else if (sub === "sessions") {
+				activeTab = "sessions";
+				enabled = true;
+				sessions = loadProjectSessions(ctx.cwd, ctx.sessionManager.getSessionId());
+				scheduleSync();
+			} else if (sub === "hidden") {
+				showHidden = !showHidden;
+				persistPrefs();
+				rebuildTree();
+				ctx.ui.notify(`Sidebar hidden files: ${showHidden ? "shown" : "hidden"}`, "info");
+			} else if (sub === "width" && parts[1]) {
+				const n = Number(parts[1]);
+				if (!Number.isFinite(n) || n < MIN_WIDTH || n > MAX_WIDTH) {
+					ctx.ui.notify(`Sidebar width must be between ${MIN_WIDTH} and ${MAX_WIDTH}`, "warning");
+					return;
+				}
+				setWidthAndRemount(n, true);
+			} else if (sub === "refresh") {
+				await Promise.all([refreshGitAndTree(), refreshAllQuotas()]);
+				ctx.ui.notify("Sidebar refreshed", "info");
+			} else {
+				ctx.ui.notify(
+					"Usage: /sidebar [on|off|toggle|files|git|sessions|hidden|width <22-56>|refresh]",
+					"info",
+				);
+				return;
+			}
+			requestRender();
+		},
+	});
+
+	pi.registerCommand("sessions", {
+		description: "Switch between saved Pi sessions for the current project",
+		handler: async (_args, ctx) => {
+			if (ctx.mode !== "tui") return;
+			const list = loadProjectSessions(ctx.cwd, ctx.sessionManager.getSessionId());
+			sessions = list;
+			if (list.length === 0) {
+				ctx.ui.notify("No saved sessions in this project", "info");
+				return;
+			}
+			const labels = list.map((s) => {
+				const mark = s.isCurrent ? "● " : "  ";
+				const title = truncateToWidth(s.title, 48, "…");
+				return `${mark}${title}  (${formatAge(s.mtimeMs)})`;
+			});
+			const picked = await ctx.ui.select("Project Sessions", labels);
+			if (!picked) return;
+			const idx = labels.indexOf(picked);
+			const chosen = list[idx];
+			if (!chosen || chosen.isCurrent) return;
+			const res = await ctx.switchSession(chosen.filePath);
+			if (!res.cancelled) {
+				ctx.ui.notify(`Switched session: ${chosen.title}`, "info");
+			}
+		},
+	});
+}
