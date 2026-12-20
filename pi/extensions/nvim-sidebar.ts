@@ -1597,13 +1597,16 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		mouseResizeHandler = undefined;
 		if (ctx.mode !== "tui") return;
 		const handler = (data: string): { consume?: boolean; data?: string } | undefined => {
-			// In /model selector, Pi's built-in `tui.input.tab` check swallows Tab before `tui.select.down`.
-			// Remap Tab/Shift+Tab to Down/Up ONLY while ModelSelectorComponent has focus so editor Tab autocomplete stays intact.
+			// Remap Tab/Shift+Tab to Down/Up in selector modals (/model, /resume, etc.) AND while editor
+			// slash-command / @file autocomplete is open, so Shift+Tab never accidentally cycles thinking level
+			// while browsing suggestions, and Tab navigates cleanly instead of being swallowed by scope toggle.
 			const focused = (activeTui as unknown as { focusedComponent?: Record<string, unknown> })?.focusedComponent;
-			if (
-				focused &&
-				(focused.constructor?.name === "ModelSelectorComponent" || typeof focused.getSearchInput === "function")
-			) {
+			const inSelectorOrAutocomplete =
+				Boolean(focused) &&
+				(focused!.constructor?.name === "ModelSelectorComponent" ||
+					typeof focused!.getSearchInput === "function" ||
+					Boolean(focused!.autocompleteState && focused!.autocompleteList));
+			if (inSelectorOrAutocomplete) {
 				if (matchesKey(data, "tab")) return { data: "\x1b[B" };
 				if (matchesKey(data, "shift+tab")) return { data: "\x1b[A" };
 			}
