@@ -58,6 +58,7 @@ pi/extensions/notify-alacritty-fallback.ts	~/.pi/agent/extensions/notify-alacrit
 pi/extensions/turn-metrics.ts	~/.pi/agent/extensions/turn-metrics.ts	user	Pi Agent 当轮工作时长与实时 tok/s 指标发布扩展（对接 powerline customItems）
 pi/extensions/hermes-header.ts	~/.pi/agent/extensions/hermes-header.ts	user	Pi Agent Hermes 风格双栏启动状态卡片（quietStartup: header）
 pi/extensions/boxed-editor.ts	~/.pi/agent/extensions/boxed-editor.ts	user	Pi Agent 全圆角边框输入框（与顶部状态卡/工具卡风格统一）
+pi/extensions/tmux-shell.ts	~/.pi/agent/extensions/tmux-shell.ts	user	Pi Agent 无浮窗内联交互终端扩展（基于私有 tmux socket，支持 start/send/read/list/kill 与退出清理）
 pi/extensions/nvim-sidebar.ts	~/.pi/agent/extensions/nvim-sidebar.ts	user	Pi Agent 类 Neovim 原生全屏左侧分屏栏（Git 改动/文件树/会话 + 底部套餐额度）
 pi/extensions/yaocccc-ui.ts	~/.pi/agent/extensions/yaocccc-ui.ts	user	yaocccc/pi 问卷与脱敏扩展的原生/RPC UI 适配器入口
 pi/extensions/ask-question/	~/.pi/agent/extensions/ask-question/	user	yaocccc/pi 结构化问卷交互能力模块（ask_question 工具）
