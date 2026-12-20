@@ -899,7 +899,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 	let mountedWrapper: SidebarRoot | undefined;
 	let syncScheduled = false;
 	let unsubInput: (() => void) | undefined;
-	let mouseResizeHandler: ((data: string) => { consume: boolean } | undefined) | undefined;
+	let mouseResizeHandler: ((data: string) => { consume?: boolean; data?: string } | undefined) | undefined;
 
 	// Mouse drag resize state
 	let draggingDivider = false;
@@ -1596,7 +1596,18 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		unsubInput = undefined;
 		mouseResizeHandler = undefined;
 		if (ctx.mode !== "tui") return;
-		const handler = (data: string): { consume: boolean } | undefined => {
+		const handler = (data: string): { consume?: boolean; data?: string } | undefined => {
+			// In /model selector, Pi's built-in `tui.input.tab` check swallows Tab before `tui.select.down`.
+			// Remap Tab/Shift+Tab to Down/Up ONLY while ModelSelectorComponent has focus so editor Tab autocomplete stays intact.
+			const focused = (activeTui as unknown as { focusedComponent?: Record<string, unknown> })?.focusedComponent;
+			if (
+				focused &&
+				(focused.constructor?.name === "ModelSelectorComponent" || typeof focused.getSearchInput === "function")
+			) {
+				if (matchesKey(data, "tab")) return { data: "\x1b[B" };
+				if (matchesKey(data, "shift+tab")) return { data: "\x1b[A" };
+			}
+
 			// Auto-clear active fullscreen selection after paste (Ctrl+Shift+V / Ctrl+V / bracketed paste)
 			const host = activeTui as SelectionAdapterHost | undefined;
 			if (
