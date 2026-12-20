@@ -4,7 +4,7 @@
   "theme": "github-dark",
   "quietStartup": "header",
   "tuiMode": "fullscreen",
-  "fullscreenCopyOnSelect": true,
+  "fullscreenCopyOnSelect": false,
   "fullscreenExitOutput": "transcript",
   "fullscreenScrollbar": "auto",
   "fullscreenWheelScrollLines": "auto",

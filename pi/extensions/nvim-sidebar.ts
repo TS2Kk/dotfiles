@@ -17,6 +17,7 @@ import {
 	compositeTuiLine,
 	HStack,
 	isViewportTUI,
+	matchesKey,
 	ScrollView,
 	sliceByColumn,
 	truncateToWidth,
@@ -177,6 +178,9 @@ type ApplySelectionFn = (
 
 type SelectionAdapterHost = ViewportLike & {
 	hasOverlay?: () => boolean;
+	hasActiveSelection?: () => boolean;
+	resetTextSelection?: () => void;
+	copyActiveSelectionToClipboard?: () => Promise<boolean>;
 	getSelectionColumns?: GetSelectionColumnsFn;
 	applySelection?: ApplySelectionFn;
 };
@@ -184,6 +188,7 @@ type SelectionAdapterHost = ViewportLike & {
 interface SelectionAdapterRecord {
 	ownGetDescriptor?: PropertyDescriptor;
 	ownApplyDescriptor?: PropertyDescriptor;
+	ownCopyDescriptor?: PropertyDescriptor;
 }
 
 function findPropertyOwner(
@@ -1440,13 +1445,30 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			return selected;
 		};
 
+		const copyMethod = findPropertyOwner(tui, "copyActiveSelectionToClipboard");
+		const originalCopy =
+			copyMethod && typeof copyMethod.descriptor.value === "function"
+				? (copyMethod.descriptor.value as () => Promise<boolean>)
+				: undefined;
+
 		const record: SelectionAdapterRecord = {
 			ownGetDescriptor: Object.getOwnPropertyDescriptor(tui, "getSelectionColumns"),
 			ownApplyDescriptor: Object.getOwnPropertyDescriptor(tui, "applySelection"),
+			ownCopyDescriptor: Object.getOwnPropertyDescriptor(tui, "copyActiveSelectionToClipboard"),
 		};
 		host[SELECTION_ADAPTER_SYM] = record;
 		host.getSelectionColumns = wrappedGet;
 		host.applySelection = wrappedApply;
+		if (originalCopy) {
+			host.copyActiveSelectionToClipboard = async function (this: SelectionAdapterHost): Promise<boolean> {
+				const ok = await originalCopy.call(this);
+				if (ok) {
+					this.resetTextSelection?.();
+					this.requestRender();
+				}
+				return ok;
+			};
+		}
 	}
 
 	function restoreSelectionAdapter(tui: ViewportLike): void {
@@ -1462,6 +1484,11 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			Object.defineProperty(tui, "applySelection", record.ownApplyDescriptor);
 		} else {
 			delete host.applySelection;
+		}
+		if (record.ownCopyDescriptor) {
+			Object.defineProperty(tui, "copyActiveSelectionToClipboard", record.ownCopyDescriptor);
+		} else {
+			delete host.copyActiveSelectionToClipboard;
 		}
 		delete host[SELECTION_ADAPTER_SYM];
 	}
@@ -1570,6 +1597,18 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		mouseResizeHandler = undefined;
 		if (ctx.mode !== "tui") return;
 		const handler = (data: string): { consume: boolean } | undefined => {
+			// Auto-clear active fullscreen selection after paste (Ctrl+Shift+V / Ctrl+V / bracketed paste)
+			const host = activeTui as SelectionAdapterHost | undefined;
+			if (
+				host?.hasActiveSelection?.() &&
+				(data.includes("\x1b[200~") || matchesKey(data, "ctrl+shift+v") || matchesKey(data, "ctrl+v"))
+			) {
+				setTimeout(() => {
+					host.resetTextSelection?.();
+					host.requestRender();
+				}, 0);
+			}
+
 			if (!enabled || (!draggingDivider && currentRenderedWidth <= 0)) return undefined;
 			const m = SGR_MOUSE_RE.exec(data);
 			if (!m) return undefined;
