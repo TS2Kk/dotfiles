@@ -47,7 +47,8 @@ tmux/.tmux.conf	~/.config/tmux/.tmux.conf	user	oh-my-tmux 上游主文件，别�
 tmux/.tmux.conf.local	~/.config/tmux/.tmux.conf.local	user	本地自定义（前缀 Ctrl+x 兼容 Ctrl+b，开启 extended-keys 与无前缀高频快捷键）
 tmux/tmux.sh	~/.config/tmux/tmux.sh	user	旧的开机自启脚本（当前未启用）
 nvim/	~/.config/nvim/	user	lazy.nvim + 原生 LSP
-pi/AGENTS.md	~/.pi/agent/AGENTS.md	user	Pi Agent 全局工作纪律与安全红线
+pi/AGENTS.md	~/.pi/agent/AGENTS.md	user	Pi Agent 全局工作纪律、工具协作与安全红线
+pi/APPEND_SYSTEM.md	~/.pi/agent/APPEND_SYSTEM.md	user	Pi Agent 常驻系统提示行为内核（证据分级、验证门禁、两击熔断与不可信数据隔离）
 pi/keybindings.json	~/.pi/agent/keybindings.json	user	Pi Agent 快捷键配置（避开本机 tmux/Kitty 占用键位）
 pi/models.json	~/.pi/agent/models.json	user	Pi Agent 自定义模型与 provider 覆盖配置（仅引用环境变量）
 pi/settings.json	~/.pi/agent/settings.json	user	Pi Agent 初始配置种子（运行时会随模型/扩展状态漂移）	state
@@ -81,6 +82,7 @@ pi-telegram/extensions/pi-permission-system/config.json	~/.pi/telegram/extension
 pi-telegram/extensions/pi-permission-classifier/config.json	~/.pi/telegram/extensions/pi-permission-classifier/config.json	user	Pi Telegram 远程入口无人值守 fail-closed 裁判配置	state
 shared/skills/dotfiles-sync/	~/.pi/agent/skills/dotfiles-sync/	user	Pi Agent dotfiles 同步与校验规范技能
 shared/skills/ctf-sandbox/	~/.pi/agent/skills/ctf-sandbox/	user	Pi Agent CTF/安全研究 ctfrun/ctfdbg 沙箱工作流技能
+shared/skills/reverse-audit/	~/.pi/agent/skills/reverse-audit/	user	Pi Agent 逆向工程与授权白盒安全审计方法论技能（跨平台判型、G1-G4 门禁与纵深防御报告）
 home/.zshrc	~/.zshrc	user	shell 入口：oh-my-zsh、p10k、代理、tmux attach
 home/.bashrc	~/.bashrc	user	
 home/.bash_profile	~/.bash_profile	user	
