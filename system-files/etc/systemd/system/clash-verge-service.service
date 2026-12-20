@@ -1,6 +1,6 @@
 [Unit]
 Description=Clash Verge Service helps to launch Clash Core.
-After=network-online.target nftables.service iptables.service
+After=network-online.target iptables.service
 
 [Service]
 Type=simple

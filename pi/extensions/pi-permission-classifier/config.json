@@ -1,5 +1,5 @@
 {
-  "mode": "llm",
+  "mode": "quick-then-llm",
   "timeoutMs": 3000,
   "verdicts": "allow-deny-defer",
   "onError": "defer",

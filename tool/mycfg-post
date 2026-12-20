@@ -30,8 +30,20 @@ for name in .tmux.conf .tmux.conf.local; do
 done
 
 units=0
-while IFS=$'\t' read -r src dst mode desc extra || [[ -n "$src" ]]; do
-  case "${src:-}" in ''|'#'*) continue ;; esac
+while IFS= read -r line || [[ -n "$line" ]]; do
+  case "${line:-}" in ''|'#'*) continue ;; esac
+  _fields=()
+  _rest="$line"
+  while [[ "$_rest" == *$'\t'* ]]; do
+    _fields+=("${_rest%%$'\t'*}")
+    _rest="${_rest#*$'\t'}"
+  done
+  _fields+=("$_rest")
+  src="${_fields[0]:-}"
+  dst="${_fields[1]:-}"
+  mode="${_fields[2]:-}"
+  desc="${_fields[3]:-}"
+  extra="${_fields[4]:-}"
   [[ "$mode" == user ]] || continue
   dst_exp="${dst/#\~/$HOME}"
   if [[ "$dst" == '~/.local/bin/'* || "$src" == *.sh ]]; then

@@ -478,6 +478,17 @@ export default function tmuxShellExtension(pi: ExtensionAPI): void {
 			}
 
 			if (params.input !== undefined && params.input.length > 0) {
+				if (BLOCKED_CMD_PATTERNS.some((re) => re.test(params.input!))) {
+					return {
+						content: [
+							{
+								type: "text",
+								text: "Refused to send potentially destructive input in interactive_shell.",
+							},
+						],
+						isError: true,
+					};
+				}
 				const sendLit = await runTmux(["send-keys", "-t", id, "-l", "--", params.input]);
 				if (!sendLit.ok) {
 					return {

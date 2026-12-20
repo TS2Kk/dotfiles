@@ -31,7 +31,11 @@
       "~/.pi/agent/web-search.json": "deny",
       "~/.pi/telegram/telegram.json": "deny",
       "~/.omp/agent/*": "deny",
-      "~/.hermes/*": "deny"
+      "~/.hermes/*": "deny",
+      "~/.config/gh/*": "deny",
+      "~/.thunderbird/*": "deny",
+      "~/.aws/*": "deny",
+      "~/.kube/*": "deny"
     },
     "external_directory": {
       "*": "ask"

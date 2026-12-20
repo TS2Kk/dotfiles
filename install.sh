@@ -36,8 +36,21 @@ count_user=0
 count_root=0
 greetd_changed=0
 
-while IFS=$'\t' read -r src dst mode desc extra || [[ -n "$src" ]]; do
-  case "${src:-}" in ''|'#'*) continue ;; esac
+while IFS= read -r line || [[ -n "$line" ]]; do
+  case "${line:-}" in ''|'#'*) continue ;; esac
+  # 显式按制表符切分，避免 IFS=$'\t' 把空列折叠导致 state 错位
+  _fields=()
+  _rest="$line"
+  while [[ "$_rest" == *$'\t'* ]]; do
+    _fields+=("${_rest%%$'\t'*}")
+    _rest="${_rest#*$'\t'}"
+  done
+  _fields+=("$_rest")
+  src="${_fields[0]:-}"
+  dst="${_fields[1]:-}"
+  mode="${_fields[2]:-}"
+  desc="${_fields[3]:-}"
+  extra="${_fields[4]:-}"
   [[ -e "$REPO/$src" && ( "$dst" == '~/'* || "$dst" == /* ) && ( "$mode" == user || "$mode" == root ) ]] || {
     printf '无效 MANIFEST 条目：%s\n' "$src" >&2
     exit 1
@@ -72,8 +85,13 @@ while IFS=$'\t' read -r src dst mode desc extra || [[ -n "$src" ]]; do
     mkdir -p "$(dirname "$dst_exp")"
     if [ -d "$REPO/$src" ]; then
       mkdir -p "$dst_exp"
-      cp -a "$REPO/$src/." "$dst_exp/"
-      echo "copy  $src  ->  $dst_exp/"
+      if command -v rsync >/dev/null 2>&1; then
+        rsync -a --delete -- "$REPO/$src/" "$dst_exp/"
+        echo "sync  $src  ->  $dst_exp/"
+      else
+        cp -a "$REPO/$src/." "$dst_exp/"
+        echo "copy  $src  ->  $dst_exp/"
+      fi
     else
       cp -aT -- "$REPO/$src" "$dst_exp"
       echo "copy  $src  ->  $dst_exp"

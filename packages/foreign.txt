@@ -7,7 +7,6 @@ chatgpt-desktop
 clash-verge-rev-bin
 drawio-desktop-git
 drm_info-git
-fuck
 gemini-desktop-linux-bin
 google-chrome
 grok-build-bin
@@ -18,7 +17,6 @@ linuxqq
 linuxqq-wayland-fix
 manggo
 motrix-bin
-neofetch
 ocs-desktop-bin
 pam-gnupg
 pass-secret-service

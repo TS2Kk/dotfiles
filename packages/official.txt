@@ -35,11 +35,11 @@ edk2-ovmf
 efibootmgr
 espeak-ng
 eza
+fastfetch
 fcitx5
 fcitx5-chinese-addons
 fcitx5-configtool
 fcitx5-gtk
-fcitx5-material-color
 fcitx5-pinyin-zhwiki
 fcitx5-qt
 fd
@@ -47,7 +47,6 @@ firefox
 firefox-i18n-zh-cn
 firejail
 firewalld
-foot
 fprintd
 fwupd
 fzf
@@ -89,6 +88,7 @@ loupe
 luciole
 lutris
 man-db
+man-pages
 maven
 mitmproxy
 mpv
@@ -198,8 +198,6 @@ wpa_supplicant
 wqy-zenhei
 xdg-desktop-portal-hyprland
 xdg-utils
-xf86-video-amdgpu
-xf86-video-ati
 xorg-xwayland
 yay
 yazi

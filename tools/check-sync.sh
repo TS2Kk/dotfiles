@@ -9,8 +9,21 @@ filter="${1:-}"
 
 same=0; diffn=0; missing=0
 
-while IFS=$'\t' read -r src dst mode desc extra || [[ -n "$src" ]]; do
-  case "${src:-}" in ''|'#'*) continue ;; esac
+while IFS= read -r line || [[ -n "$line" ]]; do
+  case "${line:-}" in ''|'#'*) continue ;; esac
+  # 显式按制表符切分，避免 IFS=$'\t' 把空列折叠导致 state 错位
+  _fields=()
+  _rest="$line"
+  while [[ "$_rest" == *$'\t'* ]]; do
+    _fields+=("${_rest%%$'\t'*}")
+    _rest="${_rest#*$'\t'}"
+  done
+  _fields+=("$_rest")
+  src="${_fields[0]:-}"
+  dst="${_fields[1]:-}"
+  mode="${_fields[2]:-}"
+  desc="${_fields[3]:-}"
+  extra="${_fields[4]:-}"
   cls="${extra:-config}"
   [ -n "$filter" ] && case "$src" in *"$filter"*) ;; *) continue ;; esac
   dst_exp="${dst/#\~/$HOME}"

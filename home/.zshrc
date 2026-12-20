@@ -6,7 +6,7 @@
 # 视图客户端断开时由 destroy-unattached 自毁，不残留、不越堆越多。
 # Orca 的终端面板不自动 attach：它的 PTY 是登录 shell，exec tmux 后会和主终端
 # 共用 TS2K，还会让 Orca 等 shell-ready 超时才把启动命令敲进去。Orca 里要 tmux 手动敲。
-if [[ -z "$TMUX" && "$TERM_PROGRAM" != "Orca" && -o interactive && -t 0 && -t 1 && -n "$TERM" && "$TERM" != "dumb" ]]; then
+if [[ -z "$TMUX" && "$TERM_PROGRAM" != "Orca" && "$TERM_PROGRAM" != "vscode" && -o interactive && -t 0 && -t 1 && -n "$TERM" && "$TERM" != "dumb" ]] && command -v tmux >/dev/null 2>&1; then
     if ! tmux has-session -t '=TS2K' 2>/dev/null; then
         exec tmux new-session -A -s TS2K
     fi
@@ -114,18 +114,6 @@ if (( __have_tty )); then
 
     # p10k 配置
     [[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
-
-    # thefuck 生成的函数会读取当前 shell 的历史，只在第一次调用时加载。
-    if command -v thefuck >/dev/null 2>&1; then
-        function fuck {
-            local definition
-            definition=$(command thefuck --alias fuck) || return
-            unfunction fuck
-            eval "$definition" || return
-            (( $+functions[fuck] )) || return 1
-            fuck "$@"
-        }
-    fi
 
     # Arch 包自带 _omp，compinit 已注册。独立安装时才从 omp 生成补全。
     if [[ -z ${_comps[omp]-} ]] && command -v omp >/dev/null 2>&1; then

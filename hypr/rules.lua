@@ -87,7 +87,7 @@ hl.window_rule({
 hl.window_rule({
     name = "terminal-blur-xray",
     match = {
-        class = "^(kitty|Alacritty|foot)$",
+        class = "^(kitty|Alacritty)$",
     },
     no_blur = false,
     xray = true,
@@ -99,7 +99,7 @@ hl.window_rule({
 hl.window_rule({
     name = "terminal-suppress-maximize",
     match = {
-        class = "^(kitty|Alacritty|foot)$",
+        class = "^(kitty|Alacritty)$",
     },
     suppress_event = "maximize",
 })
