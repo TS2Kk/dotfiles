@@ -116,6 +116,7 @@ pandoc-cli
 papirus-icon-theme
 pass
 patchelf
+pi
 pipewire
 pipewire-alsa
 pipewire-jack

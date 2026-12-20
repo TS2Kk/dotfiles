@@ -22,7 +22,6 @@ neofetch
 ocs-desktop-bin
 pam-gnupg
 pass-secret-service
-pi-coding-agent-bin
 protonup-qt
 python-libcsearcher
 sidra-bin
