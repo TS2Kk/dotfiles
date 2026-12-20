@@ -453,16 +453,6 @@ function M.setup(monitors, rules)
         direction = "horizontal",
         action = make_discrete_swipe(
             "x",
-            GESTURE_WINDOW_THRESHOLD,
-            focus_window_right,
-            focus_window_left
-        ),
-    })
-    hl.gesture({
-        fingers = 4,
-        direction = "horizontal",
-        action = make_discrete_swipe(
-            "x",
             GESTURE_WORKSPACE_THRESHOLD,
             function()
                 hl.dispatch(hl.dsp.focus({ workspace = "r+1" }))
@@ -470,6 +460,16 @@ function M.setup(monitors, rules)
             function()
                 hl.dispatch(hl.dsp.focus({ workspace = "r-1" }))
             end
+        ),
+    })
+    hl.gesture({
+        fingers = 4,
+        direction = "horizontal",
+        action = make_discrete_swipe(
+            "x",
+            GESTURE_WINDOW_THRESHOLD,
+            focus_window_right,
+            focus_window_left
         ),
     })
     hl.gesture({
