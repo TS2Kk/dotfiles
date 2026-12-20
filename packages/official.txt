@@ -49,7 +49,6 @@ firejail
 firewalld
 foot
 fprintd
-fuzzel
 fwupd
 fzf
 ghidra

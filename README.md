@@ -51,15 +51,15 @@ Hyprland（`Super` 即 `Mod`，定义在 [`hypr/binds.lua`](hypr/binds.lua)）�
 | 键 | 作用 |
 |---|---|
 | `Mod+Q` | 关闭当前窗口 |
-| `Mod+H/J/K/L` 或 `Mod+方向键` | 切换焦点：左/下/上/右（`scrolling` 平铺左右按列聚焦；无同状态候选时跨平铺/浮窗切换，居中重叠浮窗可循环兜底） |
+| `Mod+H/J/K/L` 或 `Mod+方向键` | 切换焦点：左/下/上/右（`scrolling` 平铺左右按列聚焦；浮窗方向未命中时优先循环同态浮窗，单浮窗再切平铺） |
 | `Mod+Shift+V` | 在平铺与浮窗之间切换焦点（同工作区） |
 | `Mod+Ctrl+H/J/K/L` 或 `Mod+Ctrl+方向键` | 移动窗口（`scrolling` 平铺左右换列；浮窗贴工作区边缘） |
 | `Mod+Shift+H/J/K/L` 或 `Mod+Shift+方向键` | 切换焦点到左/下/上/右显示器 |
 | `Mod+Shift+Ctrl+H/J/K/L` 或 `Mod+Shift+Ctrl+方向键` | 将当前窗口移至左/下/上/右显示器 |
-| `Mod+1..9` / `Mod+Ctrl+1..9` | 切换到工作区 1–9 / 将窗口移至工作区 1–9 |
-| `Mod+U` / `Mod+I` 或 `Mod+Page_Up` / `Mod+Page_Down` | 切换到上/下一个工作区（加 `Ctrl` 将窗口移至上/下一个工作区） |
+| `Mod+1..9` / `Mod+Ctrl+1..9` | 切换到工作区 1–9 / 将窗口静默移至工作区 1–9（`follow = false`，不跟随） |
+| `Mod+U` / `Mod+I` 或 `Mod+Page_Up` / `Mod+Page_Down` | 切换到上/下一个工作区（加 `Ctrl` 将窗口静默移至上/下一个工作区，`follow = false`） |
 | `Mod+Alt+U` / `Mod+Alt+I` | 将当前焦点窗口移至上/下一个工作区并跟随焦点（`movetoworkspace`，`follow = true`） |
-| ``Mod+` `` / ``Mod+Shift+` `` | 显示/隐藏全局便签（`special:scratch`）/ 将窗口移入便签 |
+| ``Mod+` `` / ``Mod+Shift+` `` | 显示/隐藏全局便签（`special:scratch`）/ 将窗口静默移入便签（`follow = false`，不弹出） |
 
 **布局、尺寸、浮动与分组**
 
@@ -71,7 +71,7 @@ Hyprland（`Super` 即 `Mod`，定义在 [`hypr/binds.lua`](hypr/binds.lua)）�
 | `Mod+R` / `Mod+Shift+R` | 切换下/上一个列宽预设（`scrolling`）；`Mod+R` 在 `dwindle` 切分割、`master` 交换主窗 |
 | `Mod+F` / `Mod+Shift+F` / `Mod+Ctrl+F` | 最大化 / 全屏 / 扩展列宽至可用空间（`scrolling`） |
 | `Mod+C` / `Mod+Ctrl+C` | 居中当前浮窗或 `scrolling` 活动列 / 适配可见列（`scrolling`） |
-| `Mod+-` / `Mod+=`（加 `Shift` 调高度） | 增量缩小/放大宽度（`scrolling` ±10% 列宽，其他布局 ±40px）或高度（±40px），支持长按连发 |
+| `Mod+-` / `Mod+=`（加 `Shift` 调高度） | 增量缩小/放大宽度（浮窗及其他布局 ±40px，`scrolling` 平铺 ±10% 列宽）或高度（±40px），支持长按连发 |
 | `Mod+X` / `Mod+Shift+X` | 切换浮动 / 热切换新窗口默认浮动（居中）或平铺（含通知） |
 | `Mod+W` | 切换窗口分组（标签页组） |
 | `Mod+Tab` / `Mod+Shift+Tab` | 组内切换下一个 / 上一个标签页 |
@@ -81,7 +81,7 @@ Hyprland（`Super` 即 `Mod`，定义在 [`hypr/binds.lua`](hypr/binds.lua)）�
 | 键 / 手势 | 作用 |
 |---|---|
 | `Mod+左键拖动` / `Mod+右键拖动` | 拖动移动窗口 / 拖动调整窗口大小 |
-| `Mod+滚轮上下`（加 `Ctrl` 移窗） | 切换上/下一个工作区 / 将当前窗口移至上/下一个工作区 |
+| `Mod+滚轮上下`（加 `Ctrl` 移窗） | 切换上/下一个工作区 / 将当前窗口静默移至上/下一个工作区（`follow = false`） |
 | `Mod+鼠标侧滚轮左右` 或 `Mod+Shift+滚轮上下` | 切换当前桌面窗口（浮窗循环切窗并置顶，平铺按列/方向切焦点） |
 | `Mod+Ctrl+鼠标侧滚轮左右` | 左右移动窗口或交换列（`scrolling` 布局为换列） |
 | `三指左右滑动`（触控板） | 切换当前工作区窗口（离散触发、非 1:1；浮窗循环切窗并置顶，平铺按列/方向切焦点） |
@@ -252,6 +252,7 @@ fcitx5。`fcitx5/profile` 的留档默认输入法是 `pinyin`，该文件按运
 
 - `/etc/greetd/config.toml` — greeter 命令与会话用户（`vt=1`、`noctalia-greeter-session`）
 - `/etc/environment` — 输入法环境变量
+- `/etc/keyd/default.conf` — evdev 层 Caps Lock 映射（轻点 Esc / 按住 Ctrl，需 `sudo systemctl enable --now keyd`）
 - `/etc/pacman.conf` — multilib、blackarch（清华镜像 + `Required DatabaseOptional TrustedOnly`）、archlinuxcn、arch4edu（后两者继承全局签名策略）
 - `/etc/pam.d/greetd` — 末尾追加的 `pam_gnupg` 段（登录时把密码预置给 session 阶段，供 gpg-agent 自动解锁）
 - `/etc/systemd/system/clash-verge-service.service`、`/etc/systemd/system/kvm-nat-bypass-routes.service` + `/usr/local/sbin/kvm-nat-bypass-routes.sh`（后者用 `ip rule` 8800/8900 让 `192.168.122.0/24` 的 VM 流量绕开 mihomo TUN）

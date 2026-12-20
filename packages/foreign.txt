@@ -12,6 +12,7 @@ gemini-desktop-linux-bin
 google-chrome
 grok-build-bin
 hermes-agent
+ida-pro-patched
 librepods
 linuxqq
 linuxqq-wayland-fix
@@ -21,6 +22,7 @@ neofetch
 ocs-desktop-bin
 pam-gnupg
 pass-secret-service
+pi-coding-agent-bin
 protonup-qt
 python-libcsearcher
 sidra-bin

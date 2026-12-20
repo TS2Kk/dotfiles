@@ -123,6 +123,7 @@ if [ "$count_root" -gt 0 ]; then
   for c in "${root_cmds[@]}"; do echo "$c"; done
   echo "sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=leds"
   echo "sudo systemctl daemon-reload"
+  echo "sudo systemctl enable --now keyd"
 fi
 
 if [ "$greetd_changed" -eq 1 ]; then

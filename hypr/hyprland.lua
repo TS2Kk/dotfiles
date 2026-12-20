@@ -80,7 +80,7 @@ hl.config({
         follow_mouse = 2,
         -- 0 = prevent hover from stealing keyboard focus across tiled/floating windows
         float_switch_override_focus = 0,
-        -- Global pointer defaults match external mouse (VGN Wireless Link-KM): -0.8 adaptive
+        -- Global pointer defaults match external mouse (compx-vgn-dragonfly-f2-ultra+): -0.8 adaptive
         sensitivity = -0.8,
         accel_profile = "adaptive",
         touchpad = {
@@ -118,7 +118,7 @@ hl.config({
     },
 })
 
--- Per-device sensitivity overrides (verify exact names with `hyprctl devices` on first login)
+-- Per-device sensitivity overrides
 hl.device({
     name = "elan0676:00-04f3:3195-touchpad",
     sensitivity = 0.5,

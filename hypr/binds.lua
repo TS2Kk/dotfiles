@@ -44,12 +44,23 @@ local function active_workspace()
     return (hl.get_active_special_workspace and hl.get_active_special_workspace()) or hl.get_active_workspace()
 end
 
+local function workspace_key(ws)
+    if not ws then
+        return nil
+    end
+    if ws.addressable_name and ws.addressable_name ~= "" then
+        return ws.addressable_name
+    end
+    return ws.special and ws.name or (ws.id ~= nil and tostring(ws.id) or ws.name)
+end
+
 local function layout_for(ws)
     if ws and ws.tiled_layout and ws.tiled_layout ~= "" then
         return ws.tiled_layout
     end
-    if ws and workspace_layouts[ws.id] then
-        return workspace_layouts[ws.id]
+    local key = workspace_key(ws)
+    if key and workspace_layouts[key] then
+        return workspace_layouts[key]
     end
     return "scrolling"
 end
@@ -84,8 +95,11 @@ local function cycle_workspace_layout()
         end
     end
     local target = LAYOUT_ORDER[next_idx]
-    local rule_workspace = ws.special and ws.name or tostring(ws.id)
-    workspace_layouts[ws.id] = target
+    local rule_workspace = workspace_key(ws)
+    if not rule_workspace then
+        return
+    end
+    workspace_layouts[rule_workspace] = target
     hl.workspace_rule({
         workspace = rule_workspace,
         layout = target,
@@ -211,22 +225,25 @@ function M.setup(monitors, rules)
 
         local forward = dir == "r" or dir == "d"
 
-        -- Global direction focus ignores tiled/floating cross-state cases
-        -- (and scrolling layoutmsg only sees tiled columns): fall back to a
-        -- same-workspace state switch.
-        if cycle_state(win, forward) then
-            return
-        end
-
         -- Centered/overlapping floating windows can miss geometry focus;
-        -- cycle floating windows on the workspace as a last resort.
+        -- try cycling same-state floating windows first before crossing to tiled.
         if win.floating then
-            hl.dispatch(hl.dsp.window.cycle_next({ next = forward }))
+            hl.dispatch(hl.dsp.window.cycle_next({
+                next = forward,
+                floating = true,
+                tiled = false,
+            }))
             local after = current_after(win.address)
             if after then
                 raise_if_floating(after)
+                return
             end
         end
+
+        -- Global direction focus ignores tiled/floating cross-state cases
+        -- (and scrolling layoutmsg only sees tiled columns): fall back to a
+        -- same-workspace state switch.
+        cycle_state(win, forward)
     end
 
     local function move_direction(dir)
@@ -296,10 +313,10 @@ function M.setup(monitors, rules)
     hl.bind(mod .. " + SHIFT + CTRL + K", hl.dsp.window.move({ monitor = "u" }))
     hl.bind(mod .. " + SHIFT + CTRL + L", hl.dsp.window.move({ monitor = "r" }))
 
-    -- Workspaces 1..9
+    -- Workspaces 1..9 (Mod+Ctrl moves silently; follow defaults true in Hyprland 0.57)
     for i = 1, 9 do
         hl.bind(mod .. " + " .. tostring(i), hl.dsp.focus({ workspace = i }))
-        hl.bind(mod .. " + CTRL + " .. tostring(i), hl.dsp.window.move({ workspace = i }))
+        hl.bind(mod .. " + CTRL + " .. tostring(i), hl.dsp.window.move({ workspace = i, follow = false }))
     end
 
     -- Relative workspace navigation
@@ -307,11 +324,11 @@ function M.setup(monitors, rules)
     hl.bind(mod .. " + Page_Up", hl.dsp.focus({ workspace = "r-1" }))
     hl.bind(mod .. " + U", hl.dsp.focus({ workspace = "r-1" }))
     hl.bind(mod .. " + I", hl.dsp.focus({ workspace = "r+1" }))
-    hl.bind(mod .. " + CTRL + Page_Down", hl.dsp.window.move({ workspace = "r+1" }))
-    hl.bind(mod .. " + CTRL + Page_Up", hl.dsp.window.move({ workspace = "r-1" }))
-    hl.bind(mod .. " + CTRL + U", hl.dsp.window.move({ workspace = "r-1" }))
-    hl.bind(mod .. " + CTRL + I", hl.dsp.window.move({ workspace = "r+1" }))
-    -- Move focused window to the previous/next workspace and follow it (Hyprland 0.57 movetoworkspace; follow defaults true)
+    hl.bind(mod .. " + CTRL + Page_Down", hl.dsp.window.move({ workspace = "r+1", follow = false }))
+    hl.bind(mod .. " + CTRL + Page_Up", hl.dsp.window.move({ workspace = "r-1", follow = false }))
+    hl.bind(mod .. " + CTRL + U", hl.dsp.window.move({ workspace = "r-1", follow = false }))
+    hl.bind(mod .. " + CTRL + I", hl.dsp.window.move({ workspace = "r+1", follow = false }))
+    -- Move focused window to the previous/next workspace and follow it (Hyprland 0.57 movetoworkspace)
     hl.bind(mod .. " + ALT + U", hl.dsp.window.move({ workspace = "r-1", follow = true }), { description = "Move Window to Previous Workspace" })
     hl.bind(mod .. " + ALT + I", hl.dsp.window.move({ workspace = "r+1", follow = true }), { description = "Move Window to Next Workspace" })
 
@@ -346,8 +363,8 @@ function M.setup(monitors, rules)
     -- Mouse wheel workspace & window/column scrolling
     hl.bind(mod .. " + mouse_down", hl.dsp.focus({ workspace = "r+1" }))
     hl.bind(mod .. " + mouse_up", hl.dsp.focus({ workspace = "r-1" }))
-    hl.bind(mod .. " + CTRL + mouse_down", hl.dsp.window.move({ workspace = "r+1" }))
-    hl.bind(mod .. " + CTRL + mouse_up", hl.dsp.window.move({ workspace = "r-1" }))
+    hl.bind(mod .. " + CTRL + mouse_down", hl.dsp.window.move({ workspace = "r+1", follow = false }))
+    hl.bind(mod .. " + CTRL + mouse_up", hl.dsp.window.move({ workspace = "r-1", follow = false }))
     hl.bind(mod .. " + mouse_left", focus_window_left, { description = "Focus Previous Window / Column" })
     hl.bind(mod .. " + mouse_right", focus_window_right, { description = "Focus Next Window / Column" })
     hl.bind(mod .. " + SHIFT + mouse_up", focus_window_left)
@@ -385,15 +402,25 @@ function M.setup(monitors, rules)
     end, { description = "Center Floating Window / Scrolling Column" })
     hl.bind(mod .. " + CTRL + C", layout_bind({ scrolling = hl.dsp.layout("fit visible") }), { description = "Fit Visible Columns" })
 
-    -- Incremental resize (layout-aware)
-    hl.bind(mod .. " + minus", layout_bind({
-        scrolling = hl.dsp.layout("colresize -0.1"),
-        default = hl.dsp.window.resize({ x = -40, y = 0, relative = true }),
-    }), { repeating = true })
-    hl.bind(mod .. " + equal", layout_bind({
-        scrolling = hl.dsp.layout("colresize +0.1"),
-        default = hl.dsp.window.resize({ x = 40, y = 0, relative = true }),
-    }), { repeating = true })
+    -- Incremental resize (floating/layout-aware)
+    local function resize_width(delta_px, col_arg)
+        return function()
+            local win = hl.get_active_window()
+            if not win then
+                return
+            end
+            if win.floating then
+                hl.dispatch(hl.dsp.window.resize({ x = delta_px, y = 0, relative = true }))
+            elseif active_layout() == "scrolling" then
+                hl.dispatch(hl.dsp.layout("colresize " .. col_arg))
+            else
+                hl.dispatch(hl.dsp.window.resize({ x = delta_px, y = 0, relative = true }))
+            end
+        end
+    end
+
+    hl.bind(mod .. " + minus", resize_width(-40, "-0.1"), { repeating = true })
+    hl.bind(mod .. " + equal", resize_width(40, "+0.1"), { repeating = true })
     hl.bind(mod .. " + SHIFT + minus", hl.dsp.window.resize({ x = 0, y = -40, relative = true }), { repeating = true })
     hl.bind(mod .. " + SHIFT + equal", hl.dsp.window.resize({ x = 0, y = 40, relative = true }), { repeating = true })
 
@@ -473,9 +500,9 @@ function M.setup(monitors, rules)
     -- Hot-switch active workspace layout (scrolling -> dwindle -> master -> monocle)
     hl.bind(mod .. " + ALT + X", cycle_workspace_layout, { description = "Cycle Active Workspace Layout" })
 
-    -- NEW: Global Scratchpad (Special Workspace)
+    -- Global Scratchpad (Special Workspace)
     hl.bind(mod .. " + grave", hl.dsp.workspace.toggle_special("scratch"), { description = "Toggle Scratchpad" })
-    hl.bind(mod .. " + SHIFT + grave", hl.dsp.window.move({ workspace = "special:scratch" }), { description = "Move Window to Scratchpad" })
+    hl.bind(mod .. " + SHIFT + grave", hl.dsp.window.move({ workspace = "special:scratch", follow = false }), { description = "Move Window to Scratchpad" })
 
     -- Session exit (uwsm-safe with hyprctl fallback)
     hl.bind(mod .. " + SHIFT + E", hl.dsp.exec_cmd("sh -c 'uwsm stop || hyprctl dispatch exit'"), { description = "Exit Hyprland Session" })
