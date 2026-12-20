@@ -75,6 +75,10 @@ pi/subagents-worktrees.json	~/.pi/agent/subagents-worktrees.json	user	Pi Agent �
 pi/agents/Explore.md	~/.pi/agent/agents/Explore.md	user	Pi Agent 只读高速探索子代理角色定义（/subagent-model 可改写）	state
 pi/agents/worker.md	~/.pi/agent/agents/worker.md	user	Pi Agent 独立 Worktree 改码执行子代理角色定义（/subagent-model 可改写）	state
 pi/agents/reviewer.md	~/.pi/agent/agents/reviewer.md	user	Pi Agent 只读强推理对抗审查子代理角色定义（/subagent-model 可改写）	state
+pi/prompts/pwn.md	~/.pi/agent/prompts/pwn.md	user	Pi Agent /pwn 斜杠模板（一键启动 Pwn 沙箱与原语阶梯分析）
+pi/prompts/rev.md	~/.pi/agent/prompts/rev.md	user	Pi Agent /rev 斜杠模板（一键启动逆向与白盒审计流程）
+pi/prompts/handoff.md	~/.pi/agent/prompts/handoff.md	user	Pi Agent /handoff 斜杠模板（一键输出跨阶段精简交接摘要）
+pi/prompts/review.md	~/.pi/agent/prompts/review.md	user	Pi Agent /review 斜杠模板（一键委派 reviewer 子代理做对抗审查）
 pi/mcp-adapter.json	~/.pi/agent/mcp-adapter.json	user	Pi Agent 按需轻量 MCP 适配器配置（默认懒加载与 10 分钟空闲回收）	state
 pi-telegram/AGENTS.md	~/.pi/telegram/AGENTS.md	user	Pi Telegram 独立远程入口工作纪律
 pi-telegram/settings.json	~/.pi/telegram/settings.json	user	Pi Telegram 独立远程入口配置种子（与全局 Pi 隔离）	state
@@ -82,6 +86,7 @@ pi-telegram/extensions/pi-permission-system/config.json	~/.pi/telegram/extension
 pi-telegram/extensions/pi-permission-classifier/config.json	~/.pi/telegram/extensions/pi-permission-classifier/config.json	user	Pi Telegram 远程入口无人值守 fail-closed 裁判配置	state
 shared/skills/dotfiles-sync/	~/.pi/agent/skills/dotfiles-sync/	user	Pi Agent dotfiles 同步与校验规范技能
 shared/skills/ctf-sandbox/	~/.pi/agent/skills/ctf-sandbox/	user	Pi Agent CTF/安全研究 ctfrun/ctfdbg 沙箱工作流技能
+shared/skills/pwn-exploit/	~/.pi/agent/skills/pwn-exploit/	user	Pi Agent Linux 二进制漏洞利用（Pwn）原语阶梯与调试方法论技能
 shared/skills/reverse-audit/	~/.pi/agent/skills/reverse-audit/	user	Pi Agent 逆向工程与授权白盒安全审计方法论技能（跨平台判型、G1-G4 门禁与纵深防御报告）
 home/.zshrc	~/.zshrc	user	shell 入口：oh-my-zsh、p10k、代理、tmux attach
 home/.bashrc	~/.bashrc	user	

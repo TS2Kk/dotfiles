@@ -90,6 +90,8 @@ if (( __have_tty )); then
     # User aliases
     alias vim="nvim"
     alias vi="nvim"
+    # 陌生目录或外部仓库看代码时屏蔽目录内 AGENTS.md，防上下文投毒
+    alias pi-safe='pi --no-context-files'
 
     if command -v eza >/dev/null 2>&1; then
         # Omarchy 的长列表：表头、目录优先、Nerd Font 图标。

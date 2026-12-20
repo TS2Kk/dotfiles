@@ -31,6 +31,8 @@
       "*": "ask"
     },
     "bash": {
+      "file *": "allow",
+      "sha256sum *": "allow",
       "checksec *": "allow",
       "readelf *": "allow",
       "objdump *": "allow",
@@ -39,8 +41,13 @@
       "nm *": "allow",
       "ldd *": "allow",
       "rabin2 *": "allow",
+      "r2 -q *": "allow",
+      "ROPgadget *": "allow",
+      "ropper *": "allow",
       "one_gadget *": "allow",
       "seccomp-tools *": "allow",
+      "jadx --version*": "allow",
+      "apktool --version*": "allow",
       "ctfrun": "allow",
       "ctfrun *": "allow",
       "ctfdbg": "allow",
