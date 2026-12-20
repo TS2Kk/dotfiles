@@ -6,7 +6,5 @@
   "app.model.cycleForward": "ctrl+p",
   "app.message.copy": ["ctrl+shift+c"],
   "app.clipboard.pasteImage": ["ctrl+shift+v", "ctrl+v"],
-  "tui.editor.cursorLeft": ["left"],
-  "tui.select.down": ["down", "tab"],
-  "tui.select.up": ["up", "shift+tab"]
+  "tui.editor.cursorLeft": ["left"]
 }

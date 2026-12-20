@@ -87,8 +87,8 @@ export const showQuestions = (questions: AskQuestionInput[], review: boolean, ct
                 return;
             }
             if (matchesKey(data, Key.escape)) return finish(true);
-            if (review && (matchesKey(data, Key.left) || matchesKey(data, Key.shift('tab')))) return switchTab(-1);
-            if (review && (matchesKey(data, Key.right) || matchesKey(data, Key.tab))) return switchTab(1);
+            if (review && (matchesKey(data, Key.left) || matchesKey(data, 'h'))) return switchTab(-1);
+            if (review && (matchesKey(data, Key.right) || matchesKey(data, 'l'))) return switchTab(1);
             const draft = drafts[currentTab];
             if (!draft) {
                 if (!matchesKey(data, Key.enter)) return;
@@ -98,7 +98,12 @@ export const showQuestions = (questions: AskQuestionInput[], review: boolean, ct
             }
 
             const { options, multiSelect, cursor, checked, selected, custom } = draft;
-            const move = matchesKey(data, Key.up) ? -1 : matchesKey(data, Key.down) ? 1 : 0;
+            const move =
+                matchesKey(data, Key.up) || matchesKey(data, 'k')
+                    ? -1
+                    : matchesKey(data, Key.down) || matchesKey(data, 'j')
+                      ? 1
+                      : 0;
             if (move) {
                 draft.cursor = Math.max(0, Math.min(options.length, cursor + move));
                 return refresh();
@@ -158,7 +163,7 @@ export const showQuestions = (questions: AskQuestionInput[], review: boolean, ct
                     const value = answer ? formatList(answer.answers) : '尚未回答';
                     addLine(theme.fg(answer ? 'text' : 'warning', `    ${label}：${value}`));
                 }
-                help = ' ←→ 返回问题 • Enter 提交 • Esc 取消';
+                help = ' hl/←→ 返回问题 • Enter 提交 • Esc 取消';
             } else {
                 const { question, options, multiSelect, cursor, checked, custom } = draft;
                 // Cursor and editor changes invalidate the frame, not the wrapped title.
@@ -197,7 +202,7 @@ export const showQuestions = (questions: AskQuestionInput[], review: boolean, ct
                 } else {
                     const selection = multiSelect ? ' • 空格勾选' : '';
                     const action = !review && multiSelect ? '完成/自定义' : '确认';
-                    help = `${review ? ' ←→ 切换 •' : ''} ↑↓ 选择${selection} • Enter ${action} • Esc 取消`;
+                    help = `${review ? ' hl/←→ 切换 •' : ''} jk/↑↓ 选择${selection} • Enter ${action} • Esc 取消`;
                 }
             }
             if (warning) {
