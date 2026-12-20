@@ -1,7 +1,8 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 
 interface StatusUi {
   setStatus?(key: string, text: string | undefined): void;
+  theme?: Theme;
 }
 
 interface EventContext {
@@ -53,11 +54,32 @@ function positiveNumber(value: unknown): number | null {
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
+const THINKING_LABEL: Record<string, string> = {
+  minimal: "min",
+  low: "low",
+  medium: "med",
+  high: "high",
+  xhigh: "xhigh",
+  max: "max",
+};
+
+const THINKING_THEME_COLOR: Record<string, "thinkingMinimal" | "thinkingLow" | "thinkingMedium" | "thinkingHigh" | "thinkingXhigh" | "thinkingMax"> = {
+  minimal: "thinkingMinimal",
+  low: "thinkingLow",
+  medium: "thinkingMedium",
+  high: "thinkingHigh",
+  xhigh: "thinkingXhigh",
+  max: "thinkingMax",
+};
+
 export default function turnMetrics(pi: ExtensionAPI) {
   let runStartMs: number | null = null;
   let msgStartMs: number | null = null;
   let lastTokPerSec: number | null = null;
   let timer: NodeJS.Timeout | number | null = null;
+  let thinkingTimer: NodeJS.Timeout | number | null = null;
+  let lastThinkingLevel: string | null = null;
+  let activeCtx: EventContext | undefined;
 
   const isTui = (ctx: EventContext | undefined): ctx is EventContext =>
     ctx?.mode === "tui" && Boolean(ctx.hasUI);
@@ -66,6 +88,40 @@ export default function turnMetrics(pi: ExtensionAPI) {
     if (timer !== null) {
       clearInterval(timer);
       timer = null;
+    }
+  };
+
+  const clearThinkingTimer = () => {
+    if (thinkingTimer !== null) {
+      clearInterval(thinkingTimer);
+      thinkingTimer = null;
+    }
+  };
+
+  const publishThinking = (ctx: EventContext | undefined, force = false) => {
+    if (!isTui(ctx)) return;
+    const level = pi.getThinkingLevel() || "off";
+    if (!force && level === lastThinkingLevel) return;
+    lastThinkingLevel = level;
+    if (level === "off") {
+      ctx.ui?.setStatus?.("thinking-level", undefined);
+      return;
+    }
+    const label = THINKING_LABEL[level] ?? level;
+    const colorKey = THINKING_THEME_COLOR[level];
+    const styled = colorKey && ctx.ui?.theme ? ctx.ui.theme.fg(colorKey, label) : label;
+    ctx.ui?.setStatus?.("thinking-level", styled);
+  };
+
+  const startThinkingWatcher = (ctx: EventContext) => {
+    activeCtx = ctx;
+    publishThinking(ctx, true);
+    clearThinkingTimer();
+    thinkingTimer = setInterval(() => {
+      publishThinking(activeCtx, false);
+    }, 500);
+    if (typeof thinkingTimer === "object" && thinkingTimer !== null && "unref" in thinkingTimer) {
+      if (typeof thinkingTimer.unref === "function") thinkingTimer.unref();
     }
   };
 
@@ -81,11 +137,33 @@ export default function turnMetrics(pi: ExtensionAPI) {
     lastTokPerSec = null;
     if (isTui(ctx)) {
       ctx.ui?.setStatus?.("turn-metrics", undefined);
+      startThinkingWatcher(ctx);
+    }
+  });
+
+  pi.on("session_switch", (_event: unknown, ctx: EventContext) => {
+    if (isTui(ctx)) {
+      startThinkingWatcher(ctx);
+    } else {
+      clearTimer();
+      clearThinkingTimer();
+      activeCtx = undefined;
+      lastThinkingLevel = null;
+    }
+  });
+
+  pi.on("model_select", (_event: unknown, ctx: EventContext) => {
+    if (isTui(ctx)) {
+      activeCtx = ctx;
+      publishThinking(ctx, true);
     }
   });
 
   pi.on("session_shutdown", () => {
     clearTimer();
+    clearThinkingTimer();
+    activeCtx = undefined;
+    lastThinkingLevel = null;
   });
 
   pi.on("agent_start", (_event: unknown, ctx: EventContext) => {

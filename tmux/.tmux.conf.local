@@ -419,6 +419,10 @@ set -g aggressive-resize on
 set -s extended-keys on
 set -s extended-keys-format csi-u
 
+# 移除 C-b 副前缀键（仅保留 C-x），避免与 Pi 交互终端（Ctrl+B 切后台）等快捷键冲突
+set -gu prefix2
+unbind C-b
+
 # 允许应用（如 Pi 全屏选中复制）通过 OSC 52 写入系统剪贴板，并允许 OSC 99 桌面通知透传到 Kitty
 set -s set-clipboard on
 set -g allow-passthrough on

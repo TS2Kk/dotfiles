@@ -1100,8 +1100,6 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 	function buildHeaderRows(width: number): Array<{ text: string; action?: RowAction }> {
 		const theme = activeTheme;
 		if (!theme || width < 10) return [];
-		const cwd = activeCtx?.cwd ?? "";
-		const projName = basename(cwd) || cwd;
 
 		let branchStr = "";
 		if (gitState.isRepo && gitState.branch) {
@@ -1112,7 +1110,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		}
 
 		const row1 = leftRight(
-			" " + theme.bold(theme.fg("accent", `󰙅 ${projName}`)),
+			" " + theme.bold(theme.fg("accent", "󰙅 Explorer")),
 			branchStr ? `${branchStr} ` : "",
 			width,
 		);
@@ -1210,21 +1208,30 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			return out;
 		}
 
-		// Default `Files` tab: pure nvim-tree style Explorer (with inline git name coloring + indent guides)
+		// Default `Files` tab: pure nvim-tree style Explorer rooted at current folder name
+		const cwd = activeCtx?.cwd ?? "";
+		const rootFolder = basename(cwd) || cwd;
+		out.push({
+			text: leftRight(
+				` ${theme.fg("dim", "")} ${theme.fg("accent", "󰝰")} ${theme.bold(theme.fg("accent", `${rootFolder}/`))}`,
+				" ",
+				width,
+			),
+			action: { kind: "header-click" },
+		});
+
 		if (fileTree.length === 0) {
-			out.push({ text: " " + theme.fg("dim", "(empty directory)") });
+			out.push({ text: "   " + theme.fg("dim", "(empty directory)") });
 			return out;
 		}
 
 		for (const entry of fileTree) {
-			// Indent markers matching nvim-tree (`│`, `└`, ` `)
-			let guide = " ";
+			// Indent markers rooted under current folder (`│ `, `└ `, `  `)
+			let guide = "  ";
 			for (let d = 0; d < entry.ancestorHasMore.length; d++) {
 				guide += entry.ancestorHasMore[d] ? theme.fg("borderMuted", "│ ") : "  ";
 			}
-			if (entry.depth > 0) {
-				guide += theme.fg("borderMuted", entry.isLast ? "└ " : "│ ");
-			}
+			guide += theme.fg("borderMuted", entry.isLast ? "└ " : "│ ");
 
 			if (entry.isDir) {
 				const open = expandedDirs.has(entry.relPath);
@@ -1248,7 +1255,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 					: theme.fg("text", entry.displayName);
 				const rightMark = st ? theme.fg(statusColorRole(st.code), `${st.code} `) : " ";
 				out.push({
-					text: leftRight(`${guide}  ${iconStyled} ${nameStyled}`, rightMark, width),
+					text: leftRight(`${guide}${iconStyled} ${nameStyled}`, rightMark, width),
 					action: { kind: "pick-file", relPath: entry.relPath },
 				});
 			}
@@ -1259,8 +1266,15 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 
 	function buildQuotaRows(width: number): Array<{ text: string; action?: RowAction }> {
 		const theme = activeTheme;
-		if (!theme || width < 10) return [];
+		if (!theme || width < 14) return [];
 		const out: Array<{ text: string; action?: RowAction }> = [];
+		const b = (s: string) => theme.fg("border", s);
+		const boxW = Math.max(10, width - 2); // 1-col left & right breathing margin
+		const innerW = Math.max(4, boxW - 4); // "│ " + content + " │"
+		const boxRow = (content: string, action?: RowAction) => ({
+			text: " " + b("│ ") + padLine(content, innerW) + b(" │") + " ",
+			action,
+		});
 
 		// Gather active subscription + all other configured providers
 		const activeProvId = activeUsageEvent?.status === "ready" ? activeUsageEvent.providerId : undefined;
@@ -1280,25 +1294,22 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			if (p.id !== activeProvId) allProviders.push(p);
 		}
 
-		// Divider header
-		const headerTitle = "Quota";
-		const fillLen = Math.max(0, width - visibleWidth(`─ ${headerTitle} `));
+		// Top rounded border:  ╭─ Quota ───╮
+		const titleText = " Quota ";
+		const fillLen = Math.max(0, boxW - 3 - visibleWidth(titleText));
 		out.push({
-			text:
-				theme.fg("borderMuted", "─ ") +
-				theme.bold(theme.fg("muted", headerTitle)) +
-				" " +
-				theme.fg("borderMuted", "─".repeat(fillLen)),
+			text: " " + b("╭─") + theme.bold(theme.fg("muted", titleText)) + b("─".repeat(fillLen) + "╮") + " ",
 			action: { kind: "refresh-quota" },
 		});
 
 		if (allProviders.length === 0) {
 			const msg = quotaInitialized ? "Run /usage to inspect" : "Loading quota…";
-			out.push({ text: " " + theme.fg("dim", msg), action: { kind: "refresh-quota" } });
+			out.push(boxRow(theme.fg("dim", msg), { kind: "refresh-quota" }));
+			out.push({ text: " " + b(`╰${"─".repeat(Math.max(0, boxW - 2))}╯`) + " " });
 			return out;
 		}
 
-		const barW = width >= 30 ? 8 : width >= 25 ? 6 : 4;
+		const barW = innerW >= 24 ? 6 : 4;
 
 		for (const prov of allProviders) {
 			if (prov.kind === "subscription" && prov.windows && prov.windows.length > 0) {
@@ -1306,7 +1317,6 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 				const isExpanded = isActive || expandedQuotaProviders.has(prov.id);
 
 				if (!isExpanded) {
-					// Compact 1-line summary for secondary subscription plans
 					const summary = prov.windows
 						.slice(0, 2)
 						.map((w) => {
@@ -1315,19 +1325,22 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 							return `${theme.fg("dim", w.label)} ${theme.fg(r, `${pct}%`)}`;
 						})
 						.join(" ");
-					out.push({
-						text: leftRight(" " + theme.fg("dim", `▸ ${prov.label}`), `${summary} `, width),
-						action: { kind: "toggle-quota-provider", providerId: prov.id },
-					});
+					out.push(
+						boxRow(leftRight(theme.fg("dim", `▸ ${prov.label}`), summary, innerW), {
+							kind: "toggle-quota-provider",
+							providerId: prov.id,
+						}),
+					);
 					continue;
 				}
 
-				// Expanded subscription provider with full progress bars
 				const badge = isActive ? theme.fg("accent", `● ${prov.label}`) : theme.fg("muted", `▾ ${prov.label}`);
-				out.push({
-					text: " " + theme.bold(badge),
-					action: { kind: "toggle-quota-provider", providerId: prov.id },
-				});
+				out.push(
+					boxRow(theme.bold(badge), {
+						kind: "toggle-quota-provider",
+						providerId: prov.id,
+					}),
+				);
 				for (const w of prov.windows.slice(0, 3)) {
 					const usedPct = Math.round(w.usedPercent);
 					const bar = renderProgressBar(usedPct, barW, theme);
@@ -1335,30 +1348,23 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 					const pctStr = theme.fg(pctRole, `${usedPct}%`);
 					const resetStr = w.resetCountdown ? theme.fg("dim", ` ${w.resetCountdown}`) : "";
 					const lbl = theme.fg("dim", w.label.padEnd(2));
-					out.push({
-						text: leftRight(` ${lbl} ${bar}`, `${pctStr}${resetStr} `, width),
-					});
+					out.push(boxRow(leftRight(`${lbl} ${bar}`, `${pctStr}${resetStr}`, innerW)));
 				}
 			} else if (prov.kind === "balance" && prov.balanceText) {
-				out.push({
-					text: leftRight(
-						" " + theme.fg("muted", prov.label),
-						theme.fg("success", `${prov.balanceText} `),
-						width,
+				out.push(
+					boxRow(
+						leftRight(theme.fg("muted", prov.label), theme.fg("success", prov.balanceText), innerW),
+						{ kind: "refresh-quota" },
 					),
-					action: { kind: "refresh-quota" },
-				});
+				);
 			} else if (prov.kind === "apikey" && prov.detailText) {
-				out.push({
-					text: leftRight(
-						" " + theme.fg("dim", prov.label),
-						theme.fg("dim", `${prov.detailText} `),
-						width,
-					),
-				});
+				out.push(
+					boxRow(leftRight(theme.fg("dim", prov.label), theme.fg("dim", prov.detailText), innerW)),
+				);
 			}
 		}
 
+		out.push({ text: " " + b(`╰${"─".repeat(Math.max(0, boxW - 2))}╯`) + " " });
 		return out;
 	}
 

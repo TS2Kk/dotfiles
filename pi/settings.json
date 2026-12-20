@@ -41,7 +41,8 @@
       "mode": "basename"
     },
     "model": {
-      "display": "name"
+      "display": "name",
+      "showThinkingLevel": false
     },
     "cost": {
       "subscriptionDisplay": "both",
@@ -51,7 +52,7 @@
       "format": "request"
     },
     "layout": {
-      "left": ["model", "thinking", "path"],
+      "left": ["model", "custom:thinking_level"],
       "right": ["context_pct", "cache_read", "cost", "custom:turn_metrics"],
       "secondary": ["subagents"]
     },
@@ -64,6 +65,14 @@
       "subscription-usage"
     ],
     "customItems": [
+      {
+        "id": "thinking_level",
+        "statusKey": "thinking-level",
+        "position": "left",
+        "selfColorize": true,
+        "hideWhenMissing": true,
+        "excludeFromExtensionStatuses": true
+      },
       {
         "id": "turn_metrics",
         "statusKey": "turn-metrics",
