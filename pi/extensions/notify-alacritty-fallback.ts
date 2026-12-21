@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { openSync, closeSync, readFileSync, writeSync } from "node:fs";
 import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -18,6 +18,14 @@ interface PermissionUiPromptPayload {
 		toolName?: unknown;
 		surface?: unknown;
 	};
+}
+
+interface TmuxClientInfo {
+	tty: string;
+	session: string;
+	paneId: string;
+	flags: string[];
+	clientPid: number;
 }
 
 function sanitize(value: unknown, fallback: string, maxLen = 140): string {
@@ -63,6 +71,51 @@ function getHyprlandActivePid(): { ok: true; pid: number | null } | { ok: false 
 	}
 }
 
+function listTmuxClients(): TmuxClientInfo[] {
+	try {
+		const out = execFileSync(
+			"tmux",
+			["list-clients", "-F", "#{client_tty}\t#{session_name}\t#{pane_id}\t#{client_flags}\t#{client_pid}"],
+			{
+				encoding: "utf8",
+				timeout: 300,
+				stdio: ["ignore", "pipe", "ignore"],
+			},
+		);
+		const clients: TmuxClientInfo[] = [];
+		for (const line of out.split("\n")) {
+			if (!line) continue;
+			const [tty = "", session = "", paneId = "", flagsRaw = "", clientPidRaw = ""] = line.split("\t");
+			if (!tty) continue;
+			clients.push({
+				tty,
+				session,
+				paneId,
+				flags: flagsRaw.split(",").filter(Boolean),
+				clientPid: Number.parseInt(clientPidRaw, 10) || 0,
+			});
+		}
+		return clients;
+	} catch {
+		return [];
+	}
+}
+
+function getCurrentTmuxSession(): string | undefined {
+	const pane = process.env.TMUX_PANE;
+	if (!process.env.TMUX || !pane) return undefined;
+	try {
+		const out = execFileSync("tmux", ["display-message", "-p", "-t", pane, "#{session_name}"], {
+			encoding: "utf8",
+			timeout: 300,
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+		return out.trim() || undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * Returns true only when the user is currently focused on THIS exact terminal window
  * (and, inside tmux, this exact pane in a focused attached client).
@@ -70,37 +123,26 @@ function getHyprlandActivePid(): { ok: true; pid: number | null } | { ok: false 
 function isTerminalPaneFocused(): boolean {
 	const tmuxPane = process.env.TMUX_PANE;
 	if (process.env.TMUX && tmuxPane) {
-		try {
-			const out = execFileSync("tmux", ["list-clients", "-F", "#{client_flags}\t#{pane_id}\t#{client_pid}"], {
-				encoding: "utf8",
-				timeout: 300,
-				stdio: ["ignore", "pipe", "ignore"],
-			});
-			const hypr = getHyprlandActivePid();
-			for (const line of out.split("\n")) {
-				if (!line) continue;
-				const [flagsRaw = "", paneId = "", clientPidRaw = ""] = line.split("\t");
-				if (paneId !== tmuxPane) continue;
-				const flags = flagsRaw.split(",");
-				if (!flags.includes("focused")) continue;
+		const clients = listTmuxClients();
+		if (clients.length === 0) return false;
+		const hypr = getHyprlandActivePid();
+		for (const client of clients) {
+			if (client.paneId !== tmuxPane) continue;
+			if (!client.flags.includes("focused")) continue;
 
-				// Double-check against Hyprland active window when available so a stale
-				// terminal focus flag cannot suppress notifications while another app or
-				// empty workspace is active.
-				if (hypr.ok) {
-					if (hypr.pid === null) continue;
-					const clientPid = Number.parseInt(clientPidRaw, 10);
-					if (Number.isInteger(clientPid) && clientPid > 0) {
-						const ancestors = getAncestorPids(clientPid);
-						if (!ancestors.has(hypr.pid)) continue;
-					}
+			// Double-check against Hyprland active window when available so a stale
+			// terminal focus flag cannot suppress notifications while another app or
+			// empty workspace is active.
+			if (hypr.ok) {
+				if (hypr.pid === null) continue;
+				if (client.clientPid > 0) {
+					const ancestors = getAncestorPids(client.clientPid);
+					if (!ancestors.has(hypr.pid)) continue;
 				}
-				return true;
 			}
-			return false;
-		} catch {
-			return false;
+			return true;
 		}
+		return false;
 	}
 
 	// Outside tmux: compare Hyprland active window PID against our ancestor process chain.
@@ -125,20 +167,69 @@ function isKittyTerminal(): boolean {
 	);
 }
 
-function isAlacrittyTerminal(): boolean {
-	return (
-		!isKittyTerminal() &&
-		Boolean(
-			process.env.ALACRITTY_WINDOW_ID ||
-				process.env.ALACRITTY_SOCKET ||
-				process.env.TERM === "alacritty",
-		)
-	);
-}
-
 function wrapForTmux(sequence: string): string {
 	if (!process.env.TMUX) return sequence;
 	return `\x1bPtmux;${sequence.replaceAll("\x1b", "\x1b\x1b")}\x1b\\`;
+}
+
+function writeRawToTty(ttyPath: string, data: string): boolean {
+	let fd: number | undefined;
+	try {
+		fd = openSync(ttyPath, "w");
+		writeSync(fd, data, undefined, "utf8");
+		return true;
+	} catch {
+		return false;
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {
+				// ignore
+			}
+		}
+	}
+}
+
+/**
+ * Emit a native Kitty OSC 99 notification (`a=focus` so clicking the notification
+ * jumps straight back to the Kitty window, matching OMP's UX).
+ *
+ * Inside tmux with `allow-passthrough on`, DCS passthrough on stdout is dropped for
+ * background windows; in that case we write the zero-width OSC 99 sequence directly
+ * to an attached Kitty client's TTY so background windows stay clickable too without
+ * needing `allow-passthrough all` (which would leak background Kitty graphics).
+ */
+function sendKittyOsc99(title: string, body: string, id: string): boolean {
+	const titleSeq = `\x1b]99;i=${id}:d=0:a=focus;${title}\x1b\\`;
+	const bodySeq = `\x1b]99;i=${id}:d=1:p=body;${body}\x1b\\`;
+	const raw = `${titleSeq}${bodySeq}`;
+
+	if (!process.env.TMUX) {
+		process.stdout.write(raw);
+		return true;
+	}
+
+	const tmuxPane = process.env.TMUX_PANE;
+	const clients = listTmuxClients();
+	const paneIsVisible = Boolean(tmuxPane && clients.some((c) => c.paneId === tmuxPane));
+	if (paneIsVisible) {
+		process.stdout.write(wrapForTmux(titleSeq));
+		process.stdout.write(wrapForTmux(bodySeq));
+		return true;
+	}
+
+	// Background tmux window/pane: deliver raw OSC 99 straight to the outer Kitty client TTY.
+	const mySession = getCurrentTmuxSession();
+	const preferred =
+		clients.find((c) => mySession && c.session === mySession) ??
+		clients.find((c) => c.flags.includes("focused")) ??
+		clients[0];
+	if (preferred?.tty && writeRawToTty(preferred.tty, raw)) {
+		return true;
+	}
+
+	return false;
 }
 
 function sendDesktopNotification(
@@ -150,32 +241,13 @@ function sendDesktopNotification(
 	const safeTitle = sanitize(title, "Pi", 80);
 	const safeBody = sanitize(body, "Ready for input", 160);
 
-	// Prefer native desktop D-Bus notification via notify-send on Linux:
-	// unlike Kitty OSC 99 inside tmux (which tmux `allow-passthrough on` drops for
-	// background windows), notify-send works reliably from background tmux windows,
-	// inactive Hyprland workspaces, Kitty, and Alacritty alike.
-	if (process.platform === "linux" && process.env.DBUS_SESSION_BUS_ADDRESS) {
-		execFile(
-			"notify-send",
-			["-a", "Pi", "-u", urgency, "--", safeTitle, safeBody],
-			(err) => {
-				if (err && isKittyTerminal()) {
-					const uNum = urgency === "critical" ? 2 : urgency === "low" ? 0 : 1;
-					process.stdout.write(wrapForTmux(`\x1b]99;i=${id}:d=0:u=${uNum};${safeTitle}\x1b\\`));
-					process.stdout.write(wrapForTmux(`\x1b]99;i=${id}:p=body;${safeBody}\x1b\\`));
-				}
-			},
-		);
+	// Prefer native Kitty OSC 99 so clicking the notification focuses/jumps directly
+	// to the Kitty terminal window (same click-to-focus UX as OMP).
+	if (isKittyTerminal() && sendKittyOsc99(safeTitle, safeBody, id)) {
 		return;
 	}
 
-	if (isKittyTerminal()) {
-		const uNum = urgency === "critical" ? 2 : urgency === "low" ? 0 : 1;
-		process.stdout.write(wrapForTmux(`\x1b]99;i=${id}:d=0:u=${uNum};${safeTitle}\x1b\\`));
-		process.stdout.write(wrapForTmux(`\x1b]99;i=${id}:p=body;${safeBody}\x1b\\`));
-		return;
-	}
-
+	// Fallback for Alacritty or headless/detached sessions without an attached Kitty client.
 	execFile("notify-send", ["-a", "Pi", "-u", urgency, "--", safeTitle, safeBody], () => {});
 }
 
@@ -202,8 +274,8 @@ export default function smartNotifyExtension(pi: ExtensionAPI): void {
 		activeCtx = undefined;
 	});
 
-	// 1) Gate pi-notify's completion alerts by focus + deliver via notify-send on Linux D-Bus
-	//    so background tmux windows & Alacritty also receive notifications reliably.
+	// 1) Gate pi-notify's completion alerts by focus, and route through our Kitty OSC 99
+	//    (with background-tmux TTY delivery & click-to-focus) or Alacritty notify-send fallback.
 	pi.events.on("pi-notify:before-notify", (raw: unknown) => {
 		if (typeof raw !== "object" || raw === null) return;
 		const notification = raw as NotifyPayload;
@@ -214,15 +286,13 @@ export default function smartNotifyExtension(pi: ExtensionAPI): void {
 			return;
 		}
 
-		if (isAlacrittyTerminal() || (process.platform === "linux" && Boolean(process.env.DBUS_SESSION_BUS_ADDRESS))) {
-			const title = sanitize(notification.title, "Pi", 80);
-			const body = sanitize(notification.body, "Ready for input", 160);
-			sendDesktopNotification(title, body, "pi-done", "normal");
-			notification.cancel = true;
-		}
+		const title = sanitize(notification.title, "Pi", 80);
+		const body = sanitize(notification.body, "Ready for input", 160);
+		sendDesktopNotification(title, body, "pi-done", "normal");
+		notification.cancel = true;
 	});
 
-	// 2) Push desktop notification when pi-permission-system opens a review prompt (unfocused only).
+	// 2) Push clickable Kitty notification when pi-permission-system opens a review prompt.
 	pi.events.on("permissions:ui_prompt", (raw: unknown) => {
 		if (activeCtx && activeCtx.mode !== "tui") return;
 		const payload = (typeof raw === "object" && raw !== null ? raw : {}) as PermissionUiPromptPayload;
@@ -234,18 +304,17 @@ export default function smartNotifyExtension(pi: ExtensionAPI): void {
 		if (isTerminalPaneFocused()) return;
 
 		const surface = sanitize(payload.request?.toolName ?? payload.surface ?? payload.request?.surface, "tool", 40);
-		const value = typeof payload.value === "string" && payload.value.trim()
-			? sanitize(payload.value, "", 100)
-			: "";
-		const agent = typeof payload.agentName === "string" && payload.agentName.trim()
-			? ` (${sanitize(payload.agentName, "", 24)})`
-			: "";
+		const value =
+			typeof payload.value === "string" && payload.value.trim() ? sanitize(payload.value, "", 100) : "";
+		const agent =
+			typeof payload.agentName === "string" && payload.agentName.trim()
+				? ` (${sanitize(payload.agentName, "", 24)})`
+				: "";
 		const body = value ? `[${surface}${agent}] ${value}` : `需要确认 ${surface}${agent}`;
-		sendDesktopNotification(sessionTitle("权限审查"), body, "pi-perm");
+		sendDesktopNotification(sessionTitle("权限审查"), body, "pi-perm", "normal");
 	});
 
-	// 3) Also notify on other blocking UI prompts (e.g., ask_question) when unfocused,
-	//    skipping duplicates right after permissions:ui_prompt.
+	// 3) Push clickable Kitty notification on sandbox escalation / ask_question / other UI prompts.
 	pi.on("ui_prompt_start", (event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		activeCtx = ctx;
@@ -254,6 +323,12 @@ export default function smartNotifyExtension(pi: ExtensionAPI): void {
 
 		lastPromptNotifyAt = Date.now();
 		const titleText = sanitize(event.title, "需要你的输入", 120);
-		sendDesktopNotification(sessionTitle("等待确认"), titleText, "pi-ui");
+		const isSandboxOrPerm = /^sandbox\b|permission/i.test(titleText);
+		sendDesktopNotification(
+			sessionTitle(isSandboxOrPerm ? "权限审查" : "等待确认"),
+			titleText,
+			isSandboxOrPerm ? "pi-perm" : "pi-ui",
+			"normal",
+		);
 	});
 }
