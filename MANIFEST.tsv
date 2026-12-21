@@ -57,7 +57,9 @@ pi/extensions/powerline-footer/theme.json	~/.pi/agent/extensions/powerline-foote
 pi/extensions/quick-commands.ts	~/.pi/agent/extensions/quick-commands.ts	user	Pi Agent 高频命令扩展（/exit、/continue、/retry）
 pi/extensions/remember-model.ts	~/.pi/agent/extensions/remember-model.ts	user	Pi Agent 交互切换模型时自动记住上次使用的默认模型（写入 settings.json）
 pi/extensions/vim-select.ts	~/.pi/agent/extensions/vim-select.ts	user	Pi Agent 选择器 Neovim 键位扩展（hjkl 导航、/ 进入搜索、Esc 返回浏览，释放 Tab 原生用途）
-pi/extensions/notify-alacritty-fallback.ts	~/.pi/agent/extensions/notify-alacritty-fallback.ts	user	Pi Agent 通知扩展的 Alacritty notify-send 兜底
+pi/extensions/notify-alacritty-fallback.ts	~/.pi/agent/extensions/notify-alacritty-fallback.ts	user	Pi Agent 智能桌面通知扩展（窗口/tmux 面板聚焦免打扰、权限审查/等待确认自动推送、后台 tmux 与 Alacritty 兼容）
+pi/extensions/tmux-kitty-images.ts	~/.pi/agent/extensions/tmux-kitty-images.ts	user	Pi Agent Kitty 图形协议 tmux DCS 透传与用户粘贴/引用图片内联预览扩展
+pi/extensions/rich-tool-render.ts	~/.pi/agent/extensions/rich-tool-render.ts	user	Pi Agent 增强型 Bash 工具卡片渲染扩展（Shell 语法高亮与结构化输出着色）
 pi/extensions/turn-metrics.ts	~/.pi/agent/extensions/turn-metrics.ts	user	Pi Agent 当轮工作时长与实时 tok/s 指标发布扩展（对接 powerline customItems）
 pi/extensions/hermes-header.ts	~/.pi/agent/extensions/hermes-header.ts	user	Pi Agent Hermes 风格双栏启动状态卡片（quietStartup: header）
 pi/extensions/boxed-editor.ts	~/.pi/agent/extensions/boxed-editor.ts	user	Pi Agent 全圆角边框输入框（与顶部状态卡/工具卡风格统一）

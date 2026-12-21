@@ -423,9 +423,10 @@ set -s extended-keys-format csi-u
 set -gu prefix2
 unbind C-b
 
-# 允许应用（如 Pi 全屏选中复制）通过 OSC 52 写入系统剪贴板，并允许 OSC 99 桌面通知透传到 Kitty
+# 允许应用（如 Pi 全屏选中复制）通过 OSC 52 写入系统剪贴板，允许 OSC 99/Kitty 图形透传，并开启焦点事件供通知防打扰
 set -s set-clipboard on
 set -g allow-passthrough on
+set -g focus-events on
 
 # 无前缀高频快捷键（保留 C-x 处理低频操作，避开 Kitty / Nvim 等已用按键）
 bind -n C-1 select-window -t :=1
