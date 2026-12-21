@@ -41,6 +41,27 @@ const SECRET_FILES = [
 const SAFE_ENV_TEMPLATE_RE = /^\.env\.(?:example|sample|template)$/i;
 const SENSITIVE_ENV_KEY_RE =
 	/(?:_API_KEY$|_TOKEN$|_SECRET$|_PASSWORD$|_PRIVATE_KEY$|^OPENAI_|^ANTHROPIC_|^GEMINI_|^GOOGLE_API|^DEEPSEEK_|^GH_TOKEN$|^GITHUB_TOKEN$|^AWS_ACCESS|^AWS_SECRET|^TYPESAFE_)/i;
+const IPC_AND_HOST_ENV_KEYS = new Set([
+	"TMUX",
+	"TMUX_PANE",
+	"DBUS_SESSION_BUS_ADDRESS",
+	"HYPRLAND_INSTANCE_SIGNATURE",
+	"HYPRLAND_CMD",
+	"WAYLAND_DISPLAY",
+	"DISPLAY",
+	"XAUTHORITY",
+	"KITTY_LISTEN_ON",
+	"KITTY_WINDOW_ID",
+	"KITTY_PID",
+	"KITTY_PUBLIC_KEY",
+	"ALACRITTY_SOCKET",
+	"ALACRITTY_WINDOW_ID",
+	"SSH_AUTH_SOCK",
+	"SSH_AGENT_PID",
+	"GPG_AGENT_INFO",
+	"NOTIFY_SOCKET",
+	"XDG_RUNTIME_DIR",
+]);
 const PROXY_ENV_KEYS = new Set([
 	"http_proxy",
 	"https_proxy",
@@ -157,11 +178,36 @@ function buildSanitizedEnv(
 	for (const [key, val] of Object.entries(source)) {
 		if (val === undefined) continue;
 		if (SENSITIVE_ENV_KEY_RE.test(key)) continue;
+		if (IPC_AND_HOST_ENV_KEYS.has(key)) continue;
 		if (!allowNetwork && PROXY_ENV_KEYS.has(key)) continue;
 		out[key] = val;
 	}
+	out.TMPDIR = "/tmp";
 	out.PI_SANDBOX = allowNetwork ? "workspace-write-net" : "workspace-write";
 	return out;
+}
+
+function appendProtectedWorkspacePaths(args: string[], gitRoot: string | undefined, realCwd: string): void {
+	const protectedPaths: string[] = [join(realCwd, ".pi")];
+	const directGitDir = join(realCwd, ".git");
+	if (existsSync(directGitDir)) {
+		try {
+			if (statSync(directGitDir).isDirectory()) {
+				protectedPaths.push(join(directGitDir, "hooks"), join(directGitDir, "config"));
+			}
+		} catch {
+			// ignore
+		}
+	}
+	if (gitRoot) {
+		protectedPaths.push(join(gitRoot, "hooks"), join(gitRoot, "config"));
+	}
+	const seen = new Set<string>();
+	for (const target of protectedPaths) {
+		if (seen.has(target) || !existsSync(target)) continue;
+		seen.add(target);
+		args.push("--ro-bind", target, target);
+	}
 }
 
 export function buildBwrapArgs(cwd: string, allowNetwork: boolean): string[] {
@@ -175,18 +221,33 @@ export function buildBwrapArgs(cwd: string, allowNetwork: boolean): string[] {
 		"/dev",
 		"--proc",
 		"/proc",
-		"--bind",
+		// Private tmpfs for /tmp and /run: blocks access to host tmux/X11/Wayland/Hyprland/D-Bus/agent sockets.
+		"--tmpfs",
 		"/tmp",
-		"/tmp",
+		"--tmpfs",
+		"/run",
 	];
 
+	// Preserve DNS config if /etc/resolv.conf symlinks into /run (e.g., systemd-resolved / NetworkManager).
+	try {
+		const realResolv = realpathSync("/etc/resolv.conf");
+		if (realResolv.startsWith("/run/") && existsSync(realResolv) && statSync(realResolv).isFile()) {
+			args.push("--ro-bind", realResolv, realResolv);
+		}
+	} catch {
+		// ignore if absent
+	}
+
 	// Only mount cwd writable when it is NOT `/` or `$HOME` itself.
+	let extGitDir: string | undefined;
 	if (realCwd !== "/" && realCwd !== home && existsSync(realCwd)) {
 		args.push("--bind", realCwd, realCwd);
-		const extGitDir = resolveExternalGitDir(realCwd);
+		extGitDir = resolveExternalGitDir(realCwd);
 		if (extGitDir && extGitDir !== "/" && extGitDir !== home && !extGitDir.startsWith(`${realCwd}/`)) {
 			args.push("--bind", extGitDir, extGitDir);
 		}
+		// Codex-style carve-outs: keep .git/hooks, .git/config, and .pi read-only inside writable workspace.
+		appendProtectedWorkspacePaths(args, extGitDir, realCwd);
 	}
 
 	// Mask sensitive host directories & files LAST so they stay hidden even inside/under home.
@@ -214,6 +275,7 @@ export function buildBwrapArgs(cwd: string, allowNetwork: boolean): string[] {
 		args.push("--ro-bind", "/dev/null", envFile);
 	}
 
+	args.push("--unshare-pid", "--unshare-ipc");
 	if (!allowNetwork) {
 		args.push("--unshare-net");
 	}
@@ -358,7 +420,7 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 			`${hostTool.description} Runs inside a Linux bubblewrap kernel sandbox by default (workspace-write: filesystem read-only except cwd and /tmp, host secrets masked, external network disabled). Set unsandboxed=true with a brief justification ONLY when external network, writing outside cwd, or privileged host actions are genuinely required.`,
 		promptSnippet: "Execute bash commands inside a Codex-style kernel sandbox (workspace-write, offline by default)",
 		promptGuidelines: [
-			"bash commands execute inside a Linux bubblewrap (bwrap) kernel sandbox by default: '/' is read-only, only the current workspace and /tmp are writable, secret files (~/.ssh, ~/.aws, auth.json, .env) are hidden, and external network is disabled (localhost works).",
+			"bash commands execute inside a Linux bubblewrap (bwrap) kernel sandbox by default: '/' is read-only, only the current workspace (with .git/hooks, .git/config, and .pi kept read-only) and a private tmpfs /tmp are writable, /run sockets & host secrets (~/.ssh, ~/.aws, auth.json, .env) are hidden, PID/IPC namespaces are isolated, and external network is disabled (localhost works).",
 			"Run normal local dev, build, test, script, git read/local, and offline binary analysis commands directly without asking for permission.",
 			"Only set unsandboxed=true (with a concise justification) when a command genuinely needs external network access (git push, curl/download, package install, remote target), writing outside the workspace, or privileged host commands (sudo).",
 		],
