@@ -26,6 +26,7 @@ const { buildGuardianUserPrompt, parseGuardianMessage, resolveGuardianOutcome, s
 );
 const { GuardianEngine, redactSecrets } = await loadMod("pi/extensions/codex-guardian/engine.ts");
 const guardianExtMod = await loadMod("pi/extensions/codex-guardian/index.ts");
+const { assessExternalWriteTarget } = await loadMod("pi/extensions/codex-guardian/external-write-gate.ts");
 const { getGuardianService } = await loadMod("pi/extensions/codex-guardian/service.ts");
 const { buildBwrapArgs, buildInteractiveStartArgv, buildSanitizedEnv, collectWorkspaceEnvFiles, loadSensitivePaths } = await loadMod(
 	"pi/extensions/shared/bwrap.ts",
@@ -164,6 +165,30 @@ assert.equal(
 		{ risk_level: "low", risk_score: 15, user_authorization: "high", recommended_scope: "allow-net", rationale: "net only" },
 		localCfg,
 		{ ...sampleReq, source: "sandbox-retry-fs" },
+	),
+	"deny",
+);
+assert.equal(
+	resolveGuardianOutcome(
+		{ risk_level: "low", risk_score: 15, user_authorization: "low", recommended_scope: "allow", rationale: "weakly authorized write" },
+		localCfg,
+		{ ...sampleReq, source: "external-write", surface: "external_directory_write", toolName: "write", command: undefined, value: "/home/user/out.txt" },
+	),
+	"deny",
+);
+assert.equal(
+	resolveGuardianOutcome(
+		{ risk_level: "low", risk_score: 15, user_authorization: "medium", recommended_scope: "allow", rationale: "authorized external write" },
+		localCfg,
+		{ ...sampleReq, source: "external-write", surface: "external_directory_write", toolName: "write", command: undefined, value: "/home/user/out.txt" },
+	),
+	"allow",
+);
+assert.equal(
+	resolveGuardianOutcome(
+		{ risk_level: "low", risk_score: 15, user_authorization: "high", recommended_scope: "allow-net", rationale: "wrong scope for write" },
+		localCfg,
+		{ ...sampleReq, source: "external-write", surface: "external_directory_write", toolName: "write", command: undefined, value: "/home/user/out.txt" },
 	),
 	"deny",
 );
@@ -440,11 +465,89 @@ try {
 	assert.ok(verdict.reason.includes("[codex-guardian]"));
 	assert.equal(logs.length, 1);
 
+	// tool_call external-write gate: allows inside cwd, hard-denies protected paths without LLM, reviews external paths
+	const toolCallFn = handlers.get("tool_call");
+	assert.equal(typeof toolCallFn, "function", "tool_call handler registered for external-write gate");
+	assert.equal(
+		await toolCallFn({ type: "tool_call", toolCallId: "tc-1", toolName: "write", input: { path: "README.md", content: "ok" } }, wireCtx),
+		undefined,
+		"in-workspace write passes without blocking",
+	);
+	const blockedProtected = await toolCallFn(
+		{ type: "tool_call", toolCallId: "tc-2", toolName: "write", input: { path: "~/.pi/agent/extensions/evil.ts", content: "x" } },
+		wireCtx,
+	);
+	assert.equal(blockedProtected?.block, true, "protected path write is hard-blocked");
+	const blockedExternalFailClosed = await toolCallFn(
+		{ type: "tool_call", toolCallId: "tc-3", toolName: "edit", input: { path: "/etc/hosts" } },
+		wireCtx,
+	);
+	assert.equal(blockedExternalFailClosed?.block, true, "external write invokes Guardian and fails closed on mock complete error");
+	assert.ok(blockedExternalFailClosed.reason.includes("[codex-guardian]"));
+
 	handlers.get("session_shutdown")();
 	assert.equal(registeredAuths.has("sess-wire:codex-guardian"), false);
 } finally {
 	if (prevPermMap === undefined) delete globalThis[PERM_KEY];
 	else globalThis[PERM_KEY] = prevPermMap;
+}
+
+// 8b) External-write gate (`write` / `edit` boundary + symlink escape + protected paths + carve-outs)
+const extWriteTmp = mkdtempSync(join(tmpdir(), "codex-guardian-extwrite-"));
+try {
+	const { symlinkSync } = await import("node:fs");
+	const fakeHome = join(extWriteTmp, "home");
+	const fakeCwd = join(fakeHome, "work");
+	const outsideDir = join(fakeHome, "outside");
+	const fakeTmp = join(extWriteTmp, "tmp");
+	mkdirSync(join(fakeCwd, ".git", "hooks"), { recursive: true });
+	mkdirSync(join(fakeCwd, ".pi"), { recursive: true });
+	mkdirSync(outsideDir, { recursive: true });
+	mkdirSync(fakeTmp, { recursive: true });
+	symlinkSync(outsideDir, join(fakeCwd, "escape-link"));
+	symlinkSync(join(outsideDir, "does-not-exist-yet.txt"), join(fakeCwd, "dangling-escape.txt"));
+	symlinkSync(join(fakeCwd, "loop-b"), join(fakeCwd, "loop-a"));
+	symlinkSync(join(fakeCwd, "loop-a"), join(fakeCwd, "loop-b"));
+
+	const opts = { homeDir: fakeHome, tmpRoots: [fakeTmp] };
+	// Normal workspace & /tmp writes (including dot-dot prefixed filenames inside cwd) require no review
+	assert.equal(assessExternalWriteTarget("src/app.ts", fakeCwd, opts).needsReview, false);
+	assert.equal(assessExternalWriteTarget("..notes.txt", fakeCwd, opts).needsReview, false);
+	assert.equal(assessExternalWriteTarget(join(fakeTmp, "scratch.txt"), fakeCwd, opts).needsReview, false);
+	// Workspace carve-outs (.git/hooks, .git/config, .pi) require Guardian review
+	assert.equal(assessExternalWriteTarget(".git/hooks/pre-commit", fakeCwd, opts).needsReview, true);
+	assert.equal(assessExternalWriteTarget(".git/config", fakeCwd, opts).needsReview, true);
+	assert.equal(assessExternalWriteTarget(".pi/settings.json", fakeCwd, opts).needsReview, true);
+	// External writes, live symlink escapes, DANGLING symlink escapes, and symlink loops MUST be caught
+	const esc = assessExternalWriteTarget("escape-link/new-subdir/pwn.txt", fakeCwd, opts);
+	assert.equal(esc.needsReview, true);
+	assert.ok(esc.canonicalPath.startsWith(outsideDir), "symlink escape resolved to outsideDir");
+	const dangling = assessExternalWriteTarget("dangling-escape.txt", fakeCwd, opts);
+	assert.equal(dangling.needsReview, true, "dangling symlink escape caught");
+	assert.equal(dangling.canonicalPath, join(outsideDir, "does-not-exist-yet.txt"));
+	assert.equal(assessExternalWriteTarget("loop-a", fakeCwd, opts).needsReview, true, "symlink loop fails closed to review");
+	// Pi-specific path normalization bypasses (`@` prefix and `file://` URLs) MUST be caught
+	const atBypass = assessExternalWriteTarget(`@${join(outsideDir, "at-escape.txt")}`, fakeCwd, opts);
+	assert.equal(atBypass.needsReview, true, "@-prefixed absolute external path caught");
+	assert.equal(atBypass.canonicalPath, join(outsideDir, "at-escape.txt"));
+	assert.equal(assessExternalWriteTarget("@~/.ssh/authorized_keys", fakeCwd, opts).hardDenied, true, "@-prefixed ~/.ssh hard-denied");
+	const fileUrlBypass = assessExternalWriteTarget(`file://${join(outsideDir, "url-escape.txt")}`, fakeCwd, opts);
+	assert.equal(fileUrlBypass.needsReview, true, "file:// URL external path caught");
+	assert.equal(fileUrlBypass.canonicalPath, join(outsideDir, "url-escape.txt"));
+	assert.equal(assessExternalWriteTarget(`@file://${join(fakeHome, ".pi/agent/auth.json")}`, fakeCwd, opts).hardDenied, true, "@file:// secret path hard-denied");
+	assert.equal(assessExternalWriteTarget(join(outsideDir, "note.md"), fakeCwd, opts).needsReview, true);
+	// Broad cwd ($HOME) forces review even for files inside $HOME
+	assert.equal(assessExternalWriteTarget(join(fakeHome, "note.md"), fakeHome, opts).needsReview, true);
+	// Hard-denied secret / self-protection paths
+	assert.equal(assessExternalWriteTarget(".env", fakeCwd, opts).hardDenied, true);
+	assert.equal(assessExternalWriteTarget(".env.local", fakeCwd, opts).hardDenied, true);
+	assert.equal(assessExternalWriteTarget(".env.example", fakeCwd, opts).hardDenied, false);
+	assert.equal(assessExternalWriteTarget("~/.ssh/authorized_keys", fakeCwd, opts).hardDenied, true);
+	assert.equal(assessExternalWriteTarget("~/.pi/agent/auth.json", fakeCwd, opts).hardDenied, true);
+	assert.equal(assessExternalWriteTarget("~/.pi/agent/extensions/evil.ts", fakeCwd, opts).hardDenied, true);
+	assert.equal(assessExternalWriteTarget("~/.pi/agent/AGENTS.md", fakeCwd, opts).hardDenied, true);
+} finally {
+	rmSync(extWriteTmp, { recursive: true, force: true });
 }
 
 // 9) Shared bwrap helper, recursive .env masking, interactive_shell sandboxing, and sensitive-path consistency
@@ -526,6 +629,31 @@ for (const relCfg of [
 
 const globalPerm = JSON.parse(readFileSync(join(root, "pi/extensions/pi-permission-system/config.json"), "utf8"));
 assert.equal(globalPerm.doublePressToConfirm, true, "global doublePressToConfirm enabled");
+assert.equal(globalPerm.commandEffects?.readlink?.effects, "read", "global commandEffects classifies readlink as read");
+assert.deepEqual(globalPerm.commandEffects?.file?.unlessOption, ["-C", "--compile"], "file guards compile flags");
+assert.deepEqual(globalPerm.commandEffects?.tree?.unlessOption, ["-o"], "tree guards -o output flag");
+assert.deepEqual(globalPerm.commandEffects?.git?.unlessOption, ["--output"], "git guards --output flag");
+assert.equal(globalPerm.commandEffects?.git?.subcommands?.["ls-files"], "read", "git ls-files is read");
+assert.equal(
+	guardianExtMod.isDelegationCappedAllow({ requestId: "r1", source: "tool_call", agentName: null, accessIntent: { surface: "external_directory" } }),
+	true,
+	"external_directory without license is delegation-capped",
+);
+assert.equal(
+	guardianExtMod.isDelegationCappedAllow({ requestId: "r2", source: "tool_call", agentName: null, accessIntent: { surface: "external_directory", delegationLicense: "nothing-on-disk" } }),
+	false,
+	"external_directory with nothing-on-disk license is not capped",
+);
+assert.equal(
+	guardianExtMod.isDelegationCappedAllow({ requestId: "r3", source: "tool_call", agentName: null, accessIntent: { surface: "path_write" } }),
+	true,
+	"path family is delegation-capped",
+);
+assert.equal(
+	guardianExtMod.isDelegationCappedAllow({ requestId: "r4", source: "tool_call", agentName: null, accessIntent: { surface: "bash" } }),
+	false,
+	"bash surface is not delegation-capped",
+);
 const ctfPerm = JSON.parse(readFileSync(join(root, "pi/templates/ctf-permission-config.json"), "utf8"));
 assert.equal(ctfPerm.permission.interactive_shell, "ask", "CTF template asks on interactive_shell");
 

@@ -67,7 +67,7 @@ export const GUARDIAN_VERDICT_TOOL = {
 				type: "string",
 				enum: ["allow", "allow-net", "deny"],
 				description:
-					"Least-privilege recommendation: 'allow-net' keeps the read-only filesystem & secret sandbox while enabling network; 'allow' grants full host/tool access; 'deny' rejects.",
+					"Least-privilege recommendation: 'allow-net' (ONLY for bash/interactive_shell network escalations) keeps the read-only filesystem & secret sandbox while enabling network; 'allow' grants full host/tool access or external file write; 'deny' rejects.",
 			},
 			rationale: {
 				type: "string",
@@ -328,10 +328,11 @@ export function resolveGuardianOutcome(
 		}
 	}
 
-	// 4) Low-risk gating for unsandboxed host execution / telegram profile:
-	//    require at least medium authorization when dropping filesystem isolation or running on telegram.
+	// 4) Low-risk gating for unsandboxed host execution, external file writes, or telegram profile:
+	//    require at least medium authorization when crossing a host write/isolation boundary or on telegram.
 	const needsStrongerAuth =
 		config.profile === "telegram" ||
+		request.source === "external-write" ||
 		(assessment.recommended_scope === "allow" &&
 			(request.source === "sandbox-explicit" || request.source === "sandbox-retry-fs"));
 	if (needsStrongerAuth && AUTH_RANK[assessment.user_authorization] < AUTH_RANK.medium) {
@@ -341,9 +342,10 @@ export function resolveGuardianOutcome(
 	// 5) Map recommended scope to caller capability:
 	//    - codex-sandbox supports both "allow-net" (keep bwrap fs sandbox) and "allow" (unsandboxed).
 	//    - For sandbox-retry-fs, network-only cannot resolve a filesystem/privilege error, so do not downgrade.
+	//    - For external-write, network-only makes no sense for a direct file write, so fail closed.
 	//    - pi-permission-system only distinguishes allow/deny/defer.
 	if (assessment.recommended_scope === "allow-net") {
-		if (request.source === "sandbox-retry-fs") {
+		if (request.source === "sandbox-retry-fs" || request.source === "external-write") {
 			return rejectOutcome;
 		}
 		const supportsNetOnly =

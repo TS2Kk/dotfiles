@@ -1,4 +1,131 @@
 {
   "$schema": "https://pi.dev/schemas/models.schema.json",
-  "providers": {}
+  "providers": {
+    "rainyun": {
+      "name": "Rainyun AI",
+      "baseUrl": "https://ai.rainyun.com/v1",
+      "api": "openai-completions",
+      "models": [
+        {
+          "id": "deepseek-v4.1-flash",
+          "name": "DeepSeek V4.1 Flash 1214",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "cost": { "input": 0.274, "output": 1.1, "cacheRead": 0.00548, "cacheWrite": 0 },
+          "contextWindow": 1000000,
+          "maxTokens": 384000,
+          "thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": null, "max": "max" },
+          "compat": { "supportsStore": false, "supportsStrictMode": true, "maxTokensField": "max_tokens", "requiresReasoningContentOnAssistantMessages": true, "thinkingFormat": "deepseek" }
+        },
+        {
+          "id": "deepseek-v4.1-flash-1214",
+          "name": "DeepSeek V4.1 Flash 1214 (explicit)",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "cost": { "input": 0.274, "output": 1.1, "cacheRead": 0.00548, "cacheWrite": 0 },
+          "contextWindow": 1000000,
+          "maxTokens": 384000,
+          "thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": null, "max": "max" },
+          "compat": { "supportsStore": false, "supportsStrictMode": true, "maxTokensField": "max_tokens", "requiresReasoningContentOnAssistantMessages": true, "thinkingFormat": "deepseek" }
+        },
+        {
+          "id": "glm-5.3-flash",
+          "name": "GLM-5.3-Flash",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "cost": { "input": 0.1096, "output": 0.3836, "cacheRead": 0.0315, "cacheWrite": 0 },
+          "contextWindow": 1000000,
+          "maxTokens": 131072,
+          "thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": null, "max": "max" },
+          "compat": { "supportsStore": false, "supportsStrictMode": true, "maxTokensField": "max_tokens" }
+        },
+        {
+          "id": "GLM-5.3-Flash",
+          "name": "GLM-5.3-Flash (upper)",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "cost": { "input": 0.1096, "output": 0.3836, "cacheRead": 0.0315, "cacheWrite": 0 },
+          "contextWindow": 1000000,
+          "maxTokens": 131072,
+          "thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": null, "max": "max" },
+          "compat": { "supportsStore": false, "supportsStrictMode": true, "maxTokensField": "max_tokens" }
+        },
+        {
+          "id": "GLM-5.3",
+          "name": "GLM-5.3",
+          "reasoning": true,
+          "input": ["text"],
+          "cost": { "input": 1.1, "output": 3.84, "cacheRead": 0.274, "cacheWrite": 0 },
+          "contextWindow": 1000000,
+          "maxTokens": 131072,
+          "thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": null, "max": "max" },
+          "compat": { "supportsStore": false, "supportsStrictMode": true, "maxTokensField": "max_tokens" }
+        },
+        {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "cost": { "input": 1.1, "output": 3.84, "cacheRead": 0.274, "cacheWrite": 0 },
+          "contextWindow": 1000000,
+          "maxTokens": 131072,
+          "thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": null, "max": "max" },
+          "compat": { "supportsStore": false, "supportsStrictMode": true, "maxTokensField": "max_tokens" }
+        },
+        {
+          "id": "GLM-5.4",
+          "name": "GLM-5.4 (upper)",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "cost": { "input": 1.1, "output": 3.84, "cacheRead": 0.274, "cacheWrite": 0 },
+          "contextWindow": 1000000,
+          "maxTokens": 131072,
+          "thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": null, "max": "max" },
+          "compat": { "supportsStore": false, "supportsStrictMode": true, "maxTokensField": "max_tokens" }
+        },
+        {
+          "id": "kimi-k3.1-pro",
+          "name": "Kimi K3.1 Pro",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "cost": { "input": 1.78, "output": 9.32, "cacheRead": 0.1781, "cacheWrite": 0 },
+          "contextWindow": 1048576,
+          "maxTokens": 1048576,
+          "thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": null, "max": "max" },
+          "compat": { "supportsStore": false, "supportsStrictMode": true, "maxTokensField": "max_tokens" }
+        },
+        {
+          "id": "minimax-m4",
+          "name": "MiniMax M4",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "cost": { "input": 0.6849, "output": 2.74, "cacheRead": 0.0411, "cacheWrite": 0 },
+          "contextWindow": 1000000,
+          "maxTokens": 262144,
+          "thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max" },
+          "compat": { "supportsStore": false, "maxTokensField": "max_tokens" }
+        },
+        {
+          "id": "qwen4-max",
+          "name": "Qwen4 Max",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "cost": { "input": 1.37, "output": 4.11, "cacheRead": 0.0685, "cacheWrite": 0 },
+          "contextWindow": 1000000,
+          "maxTokens": 262144,
+          "compat": { "supportsStore": false, "maxTokensField": "max_tokens" }
+        },
+        {
+          "id": "qwen4-35b-a3b",
+          "name": "Qwen4 35B A3B",
+          "reasoning": true,
+          "input": ["text"],
+          "cost": { "input": 0.0274, "output": 0.1918, "cacheRead": 0.00137, "cacheWrite": 0 },
+          "contextWindow": 262144,
+          "maxTokens": 32768,
+          "compat": { "supportsStore": false, "maxTokensField": "max_tokens" }
+        }
+      ]
+    }
+  }
 }

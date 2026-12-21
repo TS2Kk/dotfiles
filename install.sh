@@ -39,6 +39,47 @@ count_user=0
 count_root=0
 greetd_changed=0
 
+install_file_atomic() {
+  local src_path="$1"
+  local dst_path="$2"
+  local rel_src="$3"
+  local dst_dir dst_base tmp_dst rc src_mode dst_mode
+
+  # 目标若是真实目录，直接报错，不往目录里写也不覆盖目录。
+  if [[ -d "$dst_path" && ! -L "$dst_path" ]]; then
+    printf '目标路径是目录，拒绝覆盖文件：%s -> %s\n' "$rel_src" "$dst_path" >&2
+    return 1
+  fi
+
+  # 仅对普通文件比较内容与权限：完全一致时跳过写入，避免无意义触发
+  # Hyprland / Kitty / Alacritty 等配置热重载。
+  if [[ ! -L "$src_path" && ! -L "$dst_path" && -f "$dst_path" ]] && cmp -s -- "$src_path" "$dst_path"; then
+    src_mode=$(stat -c '%a' -- "$src_path")
+    dst_mode=$(stat -c '%a' -- "$dst_path")
+    if [[ "$src_mode" == "$dst_mode" ]]; then
+      echo "same  $rel_src  ->  $dst_path"
+      return 0
+    fi
+  fi
+
+  dst_dir=$(dirname -- "$dst_path")
+  dst_base=$(basename -- "$dst_path")
+  # 同目录暂存再 mv -fT 原子 rename，避免监听进程读到原地截断的半截文件。
+  tmp_dst=$(mktemp "$dst_dir/.${dst_base}.install.XXXXXX") || return $?
+  rc=0
+  cp -aT -- "$src_path" "$tmp_dst" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    rm -f -- "$tmp_dst" || true
+    return "$rc"
+  fi
+  mv -fT -- "$tmp_dst" "$dst_path" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    rm -f -- "$tmp_dst" || true
+    return "$rc"
+  fi
+  echo "copy  $rel_src  ->  $dst_path"
+}
+
 while IFS= read -r line || [[ -n "$line" ]]; do
   parse_rc=0
   manifest_parse_line "$line" || parse_rc=$?
@@ -114,8 +155,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
         echo "copy  $src  ->  $dst_exp/"
       fi
     else
-      cp -aT -- "$REPO/$src" "$dst_exp"
-      echo "copy  $src  ->  $dst_exp"
+      install_file_atomic "$REPO/$src" "$dst_exp" "$src"
     fi
   else
     echo "计划  $src  ->  $dst_exp"

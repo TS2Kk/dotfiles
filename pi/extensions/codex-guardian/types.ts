@@ -57,6 +57,7 @@ export type GuardianRequestSource =
 	| "sandbox-explicit"
 	| "sandbox-retry-net"
 	| "sandbox-retry-fs"
+	| "external-write"
 	| "permission-system";
 
 export interface GuardianEvidenceItem {

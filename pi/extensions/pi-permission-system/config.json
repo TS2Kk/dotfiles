@@ -12,6 +12,54 @@
       "workdirArgument": "cwd"
     }
   },
+  "commandEffects": {
+    "readlink": { "effects": "read" },
+    "file": { "effects": "read", "unlessOption": ["-C", "--compile"] },
+    "tree": { "effects": "read", "unlessOption": ["-o"] },
+    "sha256sum": { "effects": "read" },
+    "sha512sum": { "effects": "read" },
+    "sha1sum": { "effects": "read" },
+    "md5sum": { "effects": "read" },
+    "b2sum": { "effects": "read" },
+    "cksum": { "effects": "read" },
+    "cmp": { "effects": "read" },
+    "comm": { "effects": "read" },
+    "du": { "effects": "read" },
+    "df": { "effects": "read" },
+    "bat": { "effects": "read" },
+    "eza": { "effects": "read" },
+    "lsd": { "effects": "read" },
+    "jq": { "effects": "read" },
+    "hexdump": { "effects": "read" },
+    "od": { "effects": "read" },
+    "strings": { "effects": "read" },
+    "nm": { "effects": "read" },
+    "readelf": { "effects": "read" },
+    "objdump": { "effects": "read" },
+    "git": {
+      "unlessOption": ["--output"],
+      "subcommands": {
+        "status": "read",
+        "log": "read",
+        "show": "read",
+        "diff": "read",
+        "ls-files": "read",
+        "ls-tree": "read",
+        "rev-parse": "read",
+        "blame": "read",
+        "describe": "read",
+        "shortlog": "read",
+        "grep": "read",
+        "cat-file": "read",
+        "check-ignore": "read",
+        "remote": {
+          "subcommands": {
+            "show": "read"
+          }
+        }
+      }
+    }
+  },
   "permission": {
     "*": "allow",
     "interactive_shell": "ask",
@@ -58,9 +106,7 @@
       "*": "allow"
     },
     "external_directory_write": {
-      "*": "ask",
-      "/tmp/*": "allow",
-      "/dev/null": "allow",
+      "*": "allow",
       "~/.pi/agent/AGENTS.md": "deny",
       "~/.pi/agent/APPEND_SYSTEM.md": "deny",
       "~/.pi/agent/skills/*": "deny",

@@ -43,13 +43,36 @@ pass '空格路径和无末尾换行的条目可安装'
 grep -q '^same .*source file' "$tmp/sync.log" || fail '同步检查报告末行的已安装文件'
 pass '同步检查处理无末尾换行的条目'
 
+# 未改动文件再次安装时应跳过写入（保留 inode，不触发热重载）
+inode_before=$(stat -c '%i' -- "$HOME/.config/dest file")
+run --apply > "$tmp/noop.log" || fail '未改动文件重复安装成功'
+assert_eq "$inode_before" "$(stat -c '%i' -- "$HOME/.config/dest file")" '未改动文件跳过写入保留原 inode'
+grep -q '^same .*source file' "$tmp/noop.log" || fail '未改动文件报告 same'
+pass '未改动文件跳过写入且不重触发覆盖'
+
+# 改动文件应通过同目录临时文件原子 rename 替换（新 inode 且无残留临时文件）
+printf 'payload-v2' > "$repo/source file"
+run --apply > "$tmp/atomic.log" || fail '改动文件原子替换安装成功'
+assert_eq 'payload-v2' "$(cat "$HOME/.config/dest file")" '改动文件内容更新成功'
+if [[ "$(stat -c '%i' -- "$HOME/.config/dest file")" == "$inode_before" ]]; then
+  fail '改动文件应通过原子 rename 替换（inode 变更）'
+fi
+leftover=$(find "$HOME/.config" -maxdepth 1 -name '.*.install.*' -print)
+[[ -z "$leftover" ]] || fail '原子替换后无残留临时文件' "$leftover"
+pass '改动文件原子 rename 替换且无残留临时文件'
+
+printf 'payload-v3' > "$repo/source file"
 printf '#!/usr/bin/env bash\nexit 9\n' > "$tmp/bin/cp"
 chmod +x "$tmp/bin/cp"
 status=0
 PATH="$tmp/bin:$PATH" run --apply > "$tmp/copy.log" 2>&1 || status=$?
 assert_eq 9 "$status" '复制失败保留失败退出码'
 ! grep -q '^copy ' "$tmp/copy.log" || fail '复制失败不打印成功'
-pass '复制失败不打印成功'
+assert_eq 'payload-v2' "$(cat "$HOME/.config/dest file")" '复制失败不破坏原目标文件'
+leftover=$(find "$HOME/.config" -maxdepth 1 -name '.*.install.*' -print)
+[[ -z "$leftover" ]] || fail '复制失败清理临时文件' "$leftover"
+pass '复制失败不打印成功且保留原文件'
+printf payload > "$repo/source file"
 
 mkdir -p -- "$HOME/.config/directory-target"
 printf 'source file\t~/.config/directory-target\tuser\tfixture\n' > "$repo/MANIFEST.tsv"

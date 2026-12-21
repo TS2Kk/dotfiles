@@ -77,6 +77,7 @@ export interface PermissionSystemPromptDetails {
 		surface?: string;
 		matchValues?: string[];
 		boundaryValue?: string | null;
+		delegationLicense?: string | null;
 	};
 }
 
