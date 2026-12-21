@@ -16,6 +16,7 @@ RestartSec=5
 RestartPreventExitStatus=78
 KillMode=mixed
 KillSignal=SIGTERM
+SuccessExitStatus=143
 TimeoutStopSec=30
 StandardOutput=journal
 StandardError=journal

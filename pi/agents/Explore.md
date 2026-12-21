@@ -16,8 +16,14 @@ permission:
     "stat *": allow
     "wc *": allow
     "file *": allow
+    "file -C": deny
+    "file -C *": deny
+    "file * -C": deny
+    "file * -C *": deny
+    "file *--compile*": deny
     "sha256sum *": allow
     "rg *": allow
+    "rg *--pre*": deny
     "fd *": allow
     "fd *-x*": deny
     "fd *-X*": deny
@@ -29,8 +35,10 @@ permission:
     "git diff *--output*": deny
     "git log": allow
     "git log *": allow
+    "git log *--output*": deny
     "git show": allow
     "git show *": allow
+    "git show *--output*": deny
     "git blame *": allow
     "git rev-parse *": allow
     "git branch": allow

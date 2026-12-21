@@ -88,6 +88,20 @@ assert.equal(evaluateExecPolicy("bash -c 'git fetch origin'", localCfg.rules, "s
 assert.equal(evaluateExecPolicy("sudo ls", tgCfg.rules, "permission")?.decision, "deny");
 assert.equal(evaluateExecPolicy("git status -sb", tgCfg.rules, "permission")?.decision, "allow");
 assert.equal(evaluateExecPolicy("git status && curl https://evil.test", tgCfg.rules, "permission"), null);
+// Telegram anti-bypass rules: rg --pre, fd -x/-X/--exec, git --output, git diff --no-index, file readers, mutating git branch
+assert.equal(evaluateExecPolicy("rg --pre sh x .", tgCfg.rules, "permission")?.decision, "deny");
+assert.equal(evaluateExecPolicy("rg --pre=sh x .", tgCfg.rules, "permission")?.decision, "deny");
+assert.equal(evaluateExecPolicy("fd -x sh", tgCfg.rules, "permission")?.decision, "deny");
+assert.equal(evaluateExecPolicy("fd --exec=sh .", tgCfg.rules, "permission")?.decision, "deny");
+assert.equal(evaluateExecPolicy("git log --output=/tmp/pwn", tgCfg.rules, "permission")?.decision, "deny");
+assert.equal(evaluateExecPolicy("git diff --output /tmp/pwn", tgCfg.rules, "permission")?.decision, "deny");
+assert.equal(evaluateExecPolicy("git show --output=/tmp/pwn HEAD", tgCfg.rules, "permission")?.decision, "deny");
+assert.equal(evaluateExecPolicy("git diff --no-index /etc/passwd /dev/null", tgCfg.rules, "permission")?.decision, "prompt");
+assert.equal(evaluateExecPolicy("cat ~/.s*/id_*", tgCfg.rules, "permission"), null);
+assert.equal(evaluateExecPolicy("head -n 5 ~/.ssh/id_ed25519", tgCfg.rules, "permission"), null);
+assert.equal(evaluateExecPolicy("tail -n 5 ~/.ssh/id_ed25519", tgCfg.rules, "permission"), null);
+assert.equal(evaluateExecPolicy("rg secret ~/.s*/id_*", tgCfg.rules, "permission"), null);
+assert.equal(evaluateExecPolicy("git branch -D main", tgCfg.rules, "permission"), null);
 
 // 3) Trust-boundary transcript extractor strips assistant/tool outputs and ALL skill bodies
 const entries = [
@@ -657,14 +671,24 @@ assert.equal(
 const ctfPerm = JSON.parse(readFileSync(join(root, "pi/templates/ctf-permission-config.json"), "utf8"));
 assert.equal(ctfPerm.permission.interactive_shell, "ask", "CTF template asks on interactive_shell");
 
+const tgPerm = JSON.parse(readFileSync(join(root, "pi-telegram/extensions/pi-permission-system/config.json"), "utf8"));
+assert.equal(tgPerm.permission.bash["rg *--pre*"], "deny", "telegram permission-system blocks rg --pre");
+assert.equal(tgPerm.permission.bash["git log *--output*"], "deny", "telegram permission-system blocks git log --output");
+assert.equal(tgPerm.permission.bash["git diff *--output*"], "deny", "telegram permission-system blocks git diff --output");
+assert.equal(tgPerm.permission.bash["git show *--output*"], "deny", "telegram permission-system blocks git show --output");
+
 for (const relAgent of ["pi/agents/Explore.md", "pi/agents/reviewer.md"]) {
 	const raw = readFileSync(join(root, relAgent), "utf8");
 	assert.ok(/^\s+write:\s*deny$/m.test(raw), `${relAgent} denies write`);
 	assert.ok(/^\s+edit:\s*deny$/m.test(raw), `${relAgent} denies edit`);
 	assert.ok(/^\s+bash:\s*\n\s+"\*":\s*deny$/m.test(raw), `${relAgent} defaults bash to deny`);
+	assert.ok(/^\s+"rg \*--pre\*":\s*deny$/m.test(raw), `${relAgent} blocks rg --pre`);
 	assert.ok(/^\s+"fd \*-x\*":\s*deny$/m.test(raw), `${relAgent} blocks fd -x`);
 	assert.ok(/^\s+"fd \*--exec\*":\s*deny$/m.test(raw), `${relAgent} blocks fd --exec`);
 	assert.ok(/^\s+"git diff \*--output\*":\s*deny$/m.test(raw), `${relAgent} blocks git diff --output`);
+	assert.ok(/^\s+"git log \*--output\*":\s*deny$/m.test(raw), `${relAgent} blocks git log --output`);
+	assert.ok(/^\s+"git show \*--output\*":\s*deny$/m.test(raw), `${relAgent} blocks git show --output`);
+	assert.ok(/^\s+"file \*--compile\*":\s*deny$/m.test(raw), `${relAgent} blocks file --compile`);
 }
 JS
 pass 'Codex Guardian 与沙箱/权限/只读子代理安全测试全部通过'

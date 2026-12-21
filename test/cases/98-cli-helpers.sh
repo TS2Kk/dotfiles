@@ -133,6 +133,7 @@ mkdir -p "$tmp/bin" "$tmp/home/.pi/agent/extensions/codex-guardian" "$tmp/home/.
 printf '{}' > "$tmp/home/.pi/agent/auth.json"
 printf '{}' > "$tmp/home/.pi/agent/models.json"
 printf '// dual\n' > "$tmp/home/.pi/agent/extensions/dual-memory.ts"
+printf '// sandbox\n' > "$tmp/home/.pi/agent/extensions/codex-sandbox.ts"
 cat > "$tmp/bin/pi" <<'STUB'
 #!/usr/bin/env bash
 printf 'PI_CODING_AGENT_DIR=%s\nARGS=%s\n' "${PI_CODING_AGENT_DIR:-}" "$*" > "$PI_STUB_OUT"
@@ -151,8 +152,8 @@ grep -q "^PI_CODING_AGENT_DIR=$tmp/home/.pi/telegram$" "$tmp/pi.out" ||
   fail 'pi-telegram-daemon 仅向子进程注入 PI_CODING_AGENT_DIR' "$(cat "$tmp/pi.out")"
 grep -q "^ARGS=--agent-dir $tmp/home/.pi/telegram --mode rpc$" "$tmp/pi.out" ||
   fail 'pi-telegram-daemon 正确传递 --agent-dir 与 --mode rpc' "$(cat "$tmp/pi.out")"
-[[ -L "$tmp/home/.pi/telegram/extensions/codex-guardian" && -L "$tmp/home/.pi/telegram/extensions/shared" ]] ||
-  fail 'pi-telegram-daemon 建立 codex-guardian 与 shared 软链'
+[[ -L "$tmp/home/.pi/telegram/extensions/codex-guardian" && -L "$tmp/home/.pi/telegram/extensions/codex-sandbox.ts" && -L "$tmp/home/.pi/telegram/extensions/shared" ]] ||
+  fail 'pi-telegram-daemon 建立 codex-guardian、codex-sandbox.ts 与 shared 软链'
 pass 'pi-telegram-daemon 环境注入、软链与缺配置保护通过'
 
 # 4) kitty/smart_paste.py core helper logic (stubbing kitty.tui.handler)

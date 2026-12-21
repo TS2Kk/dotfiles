@@ -51,14 +51,38 @@
       "justification": "Permission/ownership changes are forbidden in remote Telegram sessions."
     },
     {
-      "pattern": ["git", ["status", "diff", "log", "show", "branch", "rev-parse"]],
+      "pattern": ["rg"],
+      "matchAnyArg": ["--pre", "--pre=*"],
+      "decision": "deny",
+      "justification": "rg --pre executes arbitrary preprocessor commands and is forbidden in remote Telegram sessions."
+    },
+    {
+      "pattern": ["fd"],
+      "matchAnyArg": ["-x", "-X", "--exec", "--exec-batch", "--exec=*", "--exec-batch=*"],
+      "decision": "deny",
+      "justification": "fd command execution flags (-x/-X/--exec) are forbidden in remote Telegram sessions."
+    },
+    {
+      "pattern": ["git", ["diff", "log", "show"]],
+      "matchAnyArg": ["--output", "--output=*"],
+      "decision": "deny",
+      "justification": "git --output writes arbitrary files and is forbidden in remote Telegram sessions."
+    },
+    {
+      "pattern": ["git", "diff"],
+      "matchAnyArg": ["--no-index"],
+      "decision": "prompt",
+      "justification": "git diff --no-index can inspect arbitrary files outside a repository and requires Guardian LLM review."
+    },
+    {
+      "pattern": ["git", ["status", "diff", "log", "show", "rev-parse"]],
       "decision": "allow",
       "justification": "Read-only git inspection."
     },
     {
-      "pattern": [["pwd", "ls", "date", "uname", "rg", "fd", "cat", "head", "tail", "wc", "file", "stat"]],
+      "pattern": [["pwd", "ls", "date", "uname", "wc", "stat"]],
       "decision": "allow",
-      "justification": "Read-only local inspection command."
+      "justification": "Read-only local metadata inspection command."
     }
   ]
 }

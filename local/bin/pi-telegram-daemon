@@ -19,7 +19,7 @@ for name in auth.json models.json memory; do
 done
 
 mkdir -p -- "$agent_dir/extensions"
-for ext in dual-memory.ts codex-guardian shared; do
+for ext in dual-memory.ts codex-guardian codex-sandbox.ts shared; do
   src="$base_dir/extensions/$ext"
   dst="$agent_dir/extensions/$ext"
   if [[ -e "$src" ]]; then

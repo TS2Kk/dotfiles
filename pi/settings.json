@@ -15,7 +15,8 @@
     "opencode-go/deepseek-v4.1-flash-fast",
     "opencode-go/glm-5.3",
     "opencode-go/glm-5.3-flash",
-    "opencode-go/muse-ember-1.1"
+    "opencode-go/muse-ember-1.1",
+    "rainyun/deepseek-v4.1-flash-1214"
   ],
   "theme": "github-dark",
   "quietStartup": "header",
