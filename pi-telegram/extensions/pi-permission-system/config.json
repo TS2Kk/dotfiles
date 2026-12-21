@@ -1,6 +1,6 @@
 {
   "authorizerChain": [
-    "permission-judge"
+    "codex-guardian"
   ],
   "promptTimeoutMs": 15000,
   "permission": {

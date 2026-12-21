@@ -1,6 +1,6 @@
 {
   "authorizerChain": [
-    "permission-judge"
+    "codex-guardian"
   ],
   "doublePressToConfirm": false,
   "promptNotifications": [

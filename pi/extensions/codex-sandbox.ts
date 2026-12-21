@@ -11,6 +11,8 @@ import {
 	getShellConfig,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { formatGuardianDenialMessage } from "./codex-guardian/engine.ts";
+import { getGuardianService } from "./codex-guardian/service.ts";
 
 type SandboxMode = "workspace-write" | "workspace-write-net" | "off";
 
@@ -86,7 +88,7 @@ const sandboxBashSchema = Type.Object({
 	unsandboxed: Type.Optional(
 		Type.Boolean({
 			description:
-				"Set true ONLY when the command genuinely needs host access outside the workspace-write sandbox (external network such as git push/curl/package install, writing outside the workspace+/tmp, or sudo). Triggers user approval.",
+				"Set true ONLY when the command genuinely needs host access outside the workspace-write sandbox (external network such as git push/curl/package install, writing outside the workspace+/tmp, or sudo). Reviewed by Codex Guardian auto-approval (or user prompt in manual mode).",
 		}),
 	),
 	justification: Type.Optional(
@@ -421,7 +423,7 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 		promptGuidelines: [
 			"bash commands execute inside a Linux bubblewrap (bwrap) kernel sandbox by default: '/' is read-only, only the current workspace (with .git/hooks, .git/config, and .pi kept read-only) and a private tmpfs /tmp are writable, /run sockets & host secrets (~/.ssh, ~/.aws, auth.json, .env) are hidden, PID/IPC namespaces are isolated, and external network is disabled (localhost works).",
 			"Run normal local dev, build, test, script, git read/local, and offline binary analysis commands directly without asking for permission.",
-			"Only set unsandboxed=true (with a concise justification) when a command genuinely needs external network access (git push, curl/download, package install, remote target), writing outside the workspace, or privileged host commands (sudo).",
+			"Only set unsandboxed=true (with a concise justification) when a command genuinely needs external network access (git push, curl/download, package install, remote target), writing outside the workspace, or privileged host commands (sudo). Boundary crossings are evaluated by Codex Guardian (or manual approval when /guardian user is active).",
 		],
 		parameters: sandboxBashSchema,
 		outputSchema: hostTool.outputSchema,
@@ -444,6 +446,35 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 
 			// 3) Model explicitly requested unsandboxed execution (Codex on-request escalation).
 			if (params.unsandboxed) {
+				const sessionId = ctx.sessionManager?.getSessionId?.();
+				const guardian = getGuardianService(sessionId);
+				if (guardian) {
+					const decision = await guardian.review(
+						{
+							source: "sandbox-explicit",
+							surface: "bash",
+							toolName: "bash",
+							command: params.command,
+							value: params.command,
+							justification: params.justification,
+							cwd: ctx.cwd,
+							sandboxMode: mode,
+						},
+						ctx,
+						signal,
+					);
+					if (decision.outcome === "allow-net") {
+						return sandboxNetTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
+					}
+					if (decision.outcome === "allow") {
+						return hostTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
+					}
+					if (decision.outcome === "deny") {
+						throw new Error(formatGuardianDenialMessage(decision));
+					}
+					// outcome === "defer-to-user" -> fall through to interactive confirmation below
+				}
+
 				if (!ctx.hasUI) {
 					throw new Error("Unsandboxed execution requires interactive approval (no UI available).");
 				}
@@ -497,7 +528,48 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 			// 5) Automatic Codex-style escalation when sandbox kernel blocks network or write/priv.
 			const outText = extractResultText(result);
 			const denialKind = classifySandboxFailure(outText);
-			if (!denialKind || !ctx.hasUI || signal?.aborted) {
+			if (!denialKind || signal?.aborted) {
+				return result;
+			}
+
+			const sessionId = ctx.sessionManager?.getSessionId?.();
+			const guardian = getGuardianService(sessionId);
+			if (guardian) {
+				const decision = await guardian.review(
+					{
+						source: denialKind === "network" ? "sandbox-retry-net" : "sandbox-retry-fs",
+						surface: "bash",
+						toolName: "bash",
+						command: params.command,
+						value: params.command,
+						cwd: ctx.cwd,
+						sandboxMode: mode,
+						sandboxError: outText.slice(-1500),
+					},
+					ctx,
+					signal,
+				);
+				if (decision.outcome === "allow-net") {
+					return sandboxNetTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
+				}
+				if (decision.outcome === "allow") {
+					return hostTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
+				}
+				if (decision.outcome === "deny") {
+					return {
+						...result,
+						content: [
+							{
+								type: "text",
+								text: `${outText}\n\n${formatGuardianDenialMessage(decision)}`,
+							},
+						],
+					};
+				}
+				// outcome === "defer-to-user" -> fall through to interactive UI below
+			}
+
+			if (!ctx.hasUI) {
 				return result;
 			}
 
@@ -564,7 +636,9 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 			} else if (arg === "off" || arg === "none" || arg === "unsandboxed") {
 				mode = "off";
 			} else if (arg === "status") {
-				ctx.ui.notify(`Sandbox mode: ${mode} (bwrap: ${bwrapPath})`, "info");
+				const guardian = getGuardianService(ctx.sessionManager?.getSessionId?.());
+				const guardianInfo = guardian ? `, guardian: ${guardian.getMode()}` : "";
+				ctx.ui.notify(`Sandbox mode: ${mode} (bwrap: ${bwrapPath}${guardianInfo})`, "info");
 				return;
 			} else if (ctx.hasUI) {
 				const picked = await ctx.ui.select(`Sandbox mode (current: ${mode})`, [

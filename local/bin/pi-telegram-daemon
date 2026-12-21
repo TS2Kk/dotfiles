@@ -18,13 +18,16 @@ for name in auth.json models.json memory; do
   fi
 done
 
-if [[ -f "$base_dir/extensions/dual-memory.ts" ]]; then
-  mkdir -p -- "$agent_dir/extensions"
-  dst="$agent_dir/extensions/dual-memory.ts"
-  if [[ -L "$dst" || ! -e "$dst" ]]; then
-    ln -sfn -- "$base_dir/extensions/dual-memory.ts" "$dst"
+mkdir -p -- "$agent_dir/extensions"
+for ext in dual-memory.ts codex-guardian; do
+  src="$base_dir/extensions/$ext"
+  dst="$agent_dir/extensions/$ext"
+  if [[ -e "$src" ]]; then
+    if [[ -L "$dst" || ! -e "$dst" ]]; then
+      ln -sfn -- "$src" "$dst"
+    fi
   fi
-fi
+done
 
 telegram_cfg="$base_dir/telegram.json"
 if [[ ! -s "$telegram_cfg" ]]; then

@@ -1,0 +1,64 @@
+{
+  "reviewer": "auto",
+  "profile": "telegram",
+  "provider": "opencode-go",
+  "model": "deepseek-v4.1-flash-fast",
+  "maxAutoApproveRisk": "low",
+  "minAuthorizationForMedium": "high",
+  "timeoutMs": 8000,
+  "strictAutoReview": true,
+  "instructions": "Unattended remote Telegram entry point (conservative fail-closed). Allow ONLY clearly benign, low-risk read-only or local workspace inspection explicitly requested by the user. Deny any privileged command, destructive edit, external directory write, secret access, or unrequested external network operation.",
+  "rules": [
+    {
+      "pattern": ["sudo"],
+      "decision": "deny",
+      "justification": "Privileged sudo commands are forbidden in remote Telegram sessions."
+    },
+    {
+      "pattern": ["rm", "-rf", "*"],
+      "decision": "deny",
+      "justification": "Recursive force deletion is forbidden in remote Telegram sessions."
+    },
+    {
+      "pattern": ["dd"],
+      "decision": "deny",
+      "justification": "Raw dd commands are forbidden in remote Telegram sessions."
+    },
+    {
+      "pattern": ["mkfs*"],
+      "decision": "deny",
+      "justification": "Filesystem formatting is forbidden in remote Telegram sessions."
+    },
+    {
+      "pattern": [["shutdown*", "reboot*", "poweroff*", "halt", "systemctl"]],
+      "decision": "deny",
+      "justification": "Host power and service control is forbidden in remote Telegram sessions."
+    },
+    {
+      "pattern": ["git", "push"],
+      "matchAnyArg": ["-f", "--force", "--force-with-lease", "+*"],
+      "decision": "deny",
+      "justification": "Force-pushing git history is forbidden in remote Telegram sessions."
+    },
+    {
+      "pattern": ["git", "reset", "--hard"],
+      "decision": "deny",
+      "justification": "Destructive git reset --hard is forbidden in remote Telegram sessions."
+    },
+    {
+      "pattern": [["chmod", "chown"]],
+      "decision": "deny",
+      "justification": "Permission/ownership changes are forbidden in remote Telegram sessions."
+    },
+    {
+      "pattern": ["git", ["status", "diff", "log", "show", "branch", "rev-parse"]],
+      "decision": "allow",
+      "justification": "Read-only git inspection."
+    },
+    {
+      "pattern": [["pwd", "ls", "date", "uname", "rg", "fd", "cat", "head", "tail", "wc", "file", "stat"]],
+      "decision": "allow",
+      "justification": "Read-only local inspection command."
+    }
+  ]
+}
