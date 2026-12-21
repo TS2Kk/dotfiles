@@ -19,7 +19,7 @@ for name in auth.json models.json memory; do
 done
 
 mkdir -p -- "$agent_dir/extensions"
-for ext in dual-memory.ts codex-guardian; do
+for ext in dual-memory.ts codex-guardian shared; do
   src="$base_dir/extensions/$ext"
   dst="$agent_dir/extensions/$ext"
   if [[ -e "$src" ]]; then
@@ -28,6 +28,15 @@ for ext in dual-memory.ts codex-guardian; do
     fi
   fi
 done
+
+pi_bin="$(command -v pi || true)"
+if [[ -z "$pi_bin" && -x /usr/bin/pi ]]; then
+  pi_bin="/usr/bin/pi"
+fi
+if [[ -z "$pi_bin" ]]; then
+  printf 'pi-telegram-daemon: pi binary not found in PATH or /usr/bin/pi\n' >&2
+  exit 78
+fi
 
 telegram_cfg="$base_dir/telegram.json"
 if [[ ! -s "$telegram_cfg" ]]; then
@@ -57,7 +66,7 @@ forward_and_wait() {
 }
 trap forward_and_wait TERM INT
 
-/usr/bin/pi --agent-dir "$agent_dir" --mode rpc <&3 &
+PI_CODING_AGENT_DIR="$agent_dir" "$pi_bin" --agent-dir "$agent_dir" --mode rpc <&3 &
 child_pid=$!
 
 set +e

@@ -5,10 +5,11 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../lib/base-test.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 repo="$tmp/repo with 'quote"
-mkdir -p "$repo/tool" "$repo/tools" "$tmp/bin" "$tmp/home with spaces"
+mkdir -p "$repo/tool" "$repo/tools/lib" "$tmp/bin" "$tmp/home with spaces"
 cp -- "$ROOT/install.sh" "$repo/install.sh"
 cp -- "$ROOT/tool/mycfg-post" "$repo/tool/mycfg-post"
 cp -- "$ROOT/tools/check-sync.sh" "$repo/tools/check-sync.sh"
+cp -- "$ROOT/tools/lib/manifest.sh" "$repo/tools/lib/manifest.sh"
 for name in mycfg-migrate mycfg-pkgs; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/tool/$name"
   chmod +x "$repo/tool/$name"
@@ -103,3 +104,34 @@ ln -s "$HOME/not-created" "$HOME/.local/state/example"
 run --apply >/dev/null || fail '保留悬空 state 链接成功'
 [[ -L "$HOME/.local/state/example" && ! -e "$HOME/not-created" ]] || fail '不通过悬空链接写入 state'
 pass '普通安装保护已有 state 链接'
+"$repo/tools/check-sync.sh" > "$tmp/dangling-sync.log" || fail 'check-sync 将悬空 state 链接视为 drift 不计失败'
+grep -q '^drift .*悬空符号链接' "$tmp/dangling-sync.log" || fail 'check-sync 报告悬空 state 链接 drift'
+grep -q '状态漂移 1' "$tmp/dangling-sync.log" || fail 'check-sync 汇总统计状态漂移数'
+pass 'check-sync 正确处理悬空 state 链接并统计 drift'
+
+# 非法 extra 或第 6 列必须被 install.sh 拒绝
+printf 'source file\t~/.config/bad-extra\tuser\tfixture\tsttae\n' > "$repo/MANIFEST.tsv"
+status=0
+run --apply >/dev/null 2>&1 || status=$?
+assert_eq 1 "$status" '拼错 extra 枚举被 install.sh 拒绝'
+printf 'source file\t~/.config/six-cols\tuser\tfixture\tstate\textra6\n' > "$repo/MANIFEST.tsv"
+status=0
+run --apply >/dev/null 2>&1 || status=$?
+assert_eq 1 "$status" '第 6 列被 install.sh 拒绝'
+
+# 目录同步：普通目录保留用户额外文件；mirror 目录清理实机残留旧文件
+mkdir -p "$repo/userdir" "$repo/mirrordir"
+printf 'repo-a\n' > "$repo/userdir/a.txt"
+printf 'repo-m\n' > "$repo/mirrordir/m.txt"
+printf 'userdir/\t~/.config/userdir/\tuser\tfixture\nmirrordir/\t~/.config/mirrordir/\tuser\tfixture\tmirror\n' > "$repo/MANIFEST.tsv"
+run --apply >/dev/null || fail '首次安装目录条目成功'
+printf 'custom-user-file\n' > "$HOME/.config/userdir/custom.txt"
+printf 'stale-module\n' > "$HOME/.config/mirrordir/stale.txt"
+run --apply >/dev/null || fail '再次安装目录条目成功'
+[[ -f "$HOME/.config/userdir/custom.txt" ]] || fail '普通目录保留用户新增文件'
+[[ ! -e "$HOME/.config/mirrordir/stale.txt" ]] || fail 'mirror 目录清理残留旧文件'
+pass '普通目录保留用户文件且 mirror 目录清理残留文件'
+"$repo/tools/check-sync.sh" > "$tmp/dir-sync.log" || fail 'check-sync 将普通目录额外文件报告为 extra 而不判失败'
+grep -q '^extra .*userdir/' "$tmp/dir-sync.log" || fail 'check-sync 输出 extra 状态'
+grep -q '实机额外 1' "$tmp/dir-sync.log" || fail 'check-sync 汇总统计实机额外文件'
+pass 'check-sync 正确区分普通目录 extra 文件'

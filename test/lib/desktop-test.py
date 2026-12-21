@@ -504,9 +504,9 @@ def main(tmp):
         "hypr/monitors.lua\t~/.config/hypr/monitors.lua\tuser\tdisplay\n"
         "xdg-desktop-portal/hyprland-portals.conf\t~/.config/xdg-desktop-portal/hyprland-portals.conf\tuser\tportal\n"
     )
-    for file in ("tools/check-sync.sh", "tool/mycfg-pkgs", "tool/mycfg-migrate"):
+    for file in ("tools/check-sync.sh", "tools/lib/manifest.sh", "tool/mycfg-pkgs", "tool/mycfg-migrate"):
         target = repo / file
-        target.parent.mkdir(exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / file, target)
     (repo / "packages").mkdir()
     (repo / "migrations").mkdir()

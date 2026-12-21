@@ -6,9 +6,10 @@ for cmd in mktemp cmp grep; do require_command "$cmd"; done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 repo="$tmp/repo with spaces"
-mkdir -p "$repo"/{autostart,hypr,alacritty/themes,kitty/themes,tool,tools} "$tmp/home dir" "$tmp/work"
+mkdir -p "$repo"/{autostart,hypr,alacritty/themes,kitty/themes,tool,tools/lib} "$tmp/home dir" "$tmp/work"
 cp -- "$ROOT/install.sh" "$repo/install.sh"
 cp -- "$ROOT/tools/check-sync.sh" "$repo/tools/check-sync.sh"
+cp -- "$ROOT/tools/lib/manifest.sh" "$repo/tools/lib/manifest.sh"
 cp -- "$ROOT/autostart/com.pylogmon.Manggo.desktop" "$repo/autostart/"
 cp -- "$ROOT/hypr/noctalia.lua" "$repo/hypr/"
 cp -- "$ROOT/alacritty/alacritty.toml" "$repo/alacritty/"

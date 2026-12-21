@@ -567,7 +567,7 @@ def maintenance(workspace):
                 elif code == 0 and out:
                     state = "attention"
             if code == 1 and not error:
-                if (label == "Sync check" and re.search(r"^一致 \d+ / 有差异 \d+ / 实机缺失 \d+$", out, re.M)
+                if (label == "Sync check" and re.search(r"^一致 \d+ /(?: 状态漂移 \d+ / 实机额外 \d+ /)? 有差异 \d+ / 实机缺失 \d+$", out, re.M)
                         or label == "Packages" and re.search(r"^包：缺 [1-9]\d*，", out, re.M)):
                     state = "attention"
             if label == "Sync check":

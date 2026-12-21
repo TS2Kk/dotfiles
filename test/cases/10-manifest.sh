@@ -3,6 +3,8 @@ set -euo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../lib/base-test.sh"
 
 require_command git
+# shellcheck source=tools/lib/manifest.sh
+source "$ROOT/tools/lib/manifest.sh"
 manifest="$ROOT/MANIFEST.tsv"
 assert_file "$manifest" 'MANIFEST 存在'
 if LC_ALL=C grep -q $'\r' "$manifest"; then
@@ -17,36 +19,25 @@ declare -A destinations=()
 line_no=0
 while IFS= read -r line; do
   line_no=$((line_no+1))
-  case "$line" in ''|'#'*) continue ;; esac
-  # Split explicitly: read with tab IFS would discard empty TSV fields.
-  fields=()
-  rest="$line"
-  while [[ "$rest" == *$'\t'* ]]; do
-    fields+=("${rest%%$'\t'*}")
-    rest="${rest#*$'\t'}"
-  done
-  fields+=("$rest")
   label="MANIFEST 第 $line_no 行"
-  [[ ${#fields[@]} -eq 4 || ${#fields[@]} -eq 5 ]] ||
-    fail "$label 字段数为 4 或 5" "$line"
-  for field in "${fields[@]}"; do
-    [[ "$field" != ' '* && "$field" != *' ' ]] ||
-      fail "$label 字段没有首尾空格" "$line"
-  done
-  src="${fields[0]}"
-  dst="${fields[1]}"
-  mode="${fields[2]}"
-  extra="${fields[4]:-}"
-  [[ "$mode" == user || "$mode" == root ]] || fail "$label mode 合法" "$mode"
-  [[ -z "$extra" || "$extra" == state ]] || fail "$label extra 合法" "$extra"
+  parse_rc=0
+  manifest_parse_line "$line" || parse_rc=$?
+  if [[ "$parse_rc" -eq 2 ]]; then continue; fi
+  if [[ "$parse_rc" -ne 0 ]]; then
+    fail "$label 语法合法" "$MANIFEST_ERR"
+  fi
+  src="$MANIFEST_SRC"
+  dst="$MANIFEST_DST"
+  mode="$MANIFEST_MODE"
+  extra="$MANIFEST_EXTRA"
   [[ -e "$ROOT/$src" ]] || fail "$label src 存在" "$src"
+  [[ "$extra" != mirror || -d "$ROOT/$src" ]] || fail "$label mirror 仅用于目录" "$src"
   # 新增配置应能在 git add 前测试，但不能被忽略而在提交时遗漏。
   git -C "$ROOT" ls-files --cached --others --exclude-standard --error-unmatch -- "$src" >/dev/null 2>&1 ||
     fail "$label src 被 git 跟踪或为非忽略的新文件" "$src"
   [[ "$src" != archive/* ]] || fail "$label src 不在 archive/" "$src"
-  [[ "$dst" == '~/'* || "$dst" == /* ]] || fail "$label dst 为安装路径" "$dst"
   # A trailing slash or ~/ versus an absolute HOME path denotes the same destination.
-  dst_key="${dst/#\~/$HOME}"
+  dst_key="$(manifest_expand_dst "$dst")"
   while [[ "$dst_key" != / && "$dst_key" == */ ]]; do dst_key="${dst_key%/}"; done
   [[ -z "${destinations[$dst_key]+present}" ]] ||
     fail "$label dst 不重复" "$dst：${destinations[$dst_key]} 与 $src"

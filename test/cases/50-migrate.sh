@@ -147,12 +147,13 @@ desktop_migration=20261217164000-prune-mycfg-desktop-legacy.sh
 desktop_repo="$tmp/desktop-migrate-repo"
 desktop_home="$tmp/desktop-migrate-home"
 desktop_lib="$desktop_home/.local/lib/mycfg-desktop"
-mkdir -p "$desktop_repo/migrations" "$desktop_repo/local/lib" "$desktop_repo/tools" \
+mkdir -p "$desktop_repo/migrations" "$desktop_repo/local/lib" "$desktop_repo/tools/lib" \
          "$desktop_home/.local/bin" "$desktop_home/.local/lib"
 cp -- "$ROOT/migrations/$desktop_migration" "$desktop_repo/migrations/"
 cp -a -- "$ROOT/local/lib/mycfg-desktop" "$desktop_repo/local/lib/mycfg-desktop"
 cp -- "$ROOT/tools/check-sync.sh" "$desktop_repo/tools/check-sync.sh"
-printf 'local/lib/mycfg-desktop/\t~/.local/lib/mycfg-desktop/\tuser\tdesktop lib\n' > "$desktop_repo/MANIFEST.tsv"
+cp -- "$ROOT/tools/lib/manifest.sh" "$desktop_repo/tools/lib/manifest.sh"
+printf 'local/lib/mycfg-desktop/\t~/.local/lib/mycfg-desktop/\tuser\tdesktop lib\tmirror\n' > "$desktop_repo/MANIFEST.tsv"
 cp -a -- "$ROOT/local/lib/mycfg-desktop" "$desktop_lib"
 cp -- "$ROOT/local/bin/mycfg-desktop" "$desktop_home/.local/bin/mycfg-desktop"
 

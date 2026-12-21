@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 REPO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tools/lib/manifest.sh
+source "$REPO/tools/lib/manifest.sh"
 apply=0
-case "$#:${1:-}" in
-  0:) ;;
-  1:--apply) apply=1 ;;
-  *) echo '用法：tool/mycfg-post [--apply]' >&2; exit 2 ;;
-esac
+quiet=0
+for arg in "$@"; do
+  case "$arg" in
+    --apply) [[ "$apply" -eq 0 ]] || { echo '用法：tool/mycfg-post [--apply] [--quiet]' >&2; exit 2; }; apply=1 ;;
+    --quiet) [[ "$quiet" -eq 0 ]] || { echo '用法：tool/mycfg-post [--apply] [--quiet]' >&2; exit 2; }; quiet=1 ;;
+    *) echo '用法：tool/mycfg-post [--apply] [--quiet]' >&2; exit 2 ;;
+  esac
+done
 steps=0
 
 # Check both entry points before creating either of the paired tmux links.
@@ -31,21 +36,18 @@ done
 
 units=0
 while IFS= read -r line || [[ -n "$line" ]]; do
-  case "${line:-}" in ''|'#'*) continue ;; esac
-  _fields=()
-  _rest="$line"
-  while [[ "$_rest" == *$'\t'* ]]; do
-    _fields+=("${_rest%%$'\t'*}")
-    _rest="${_rest#*$'\t'}"
-  done
-  _fields+=("$_rest")
-  src="${_fields[0]:-}"
-  dst="${_fields[1]:-}"
-  mode="${_fields[2]:-}"
-  desc="${_fields[3]:-}"
-  extra="${_fields[4]:-}"
+  parse_rc=0
+  manifest_parse_line "$line" || parse_rc=$?
+  if [[ "$parse_rc" -eq 2 ]]; then continue; fi
+  if [[ "$parse_rc" -ne 0 ]]; then
+    printf '无效 MANIFEST 条目：%s\n' "$MANIFEST_ERR" >&2
+    exit 1
+  fi
+  src="$MANIFEST_SRC"
+  dst="$MANIFEST_DST"
+  mode="$MANIFEST_MODE"
   [[ "$mode" == user ]] || continue
-  dst_exp="${dst/#\~/$HOME}"
+  dst_exp="$(manifest_expand_dst "$dst")"
   if [[ "$dst" == '~/.local/bin/'* || "$src" == *.sh ]]; then
     if [[ -f "$dst_exp" && ! -x "$dst_exp" ]]; then
       printf 'chmod +x %q\n' "$dst_exp"
@@ -133,11 +135,13 @@ if recent_files_value=$(gsettings get "${recent_files_key[@]}" 2>/dev/null) && [
   fi
 fi
 if [[ "$steps" -eq 0 ]]; then echo '无后续步骤'; fi
-if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || "${XDG_CURRENT_DESKTOP:-}" == *Hyprland* ]]; then
-  echo 'hyprctl reload'
-else
-  echo 'hyprctl reload  # 若在图形会话外运行，登录 Hyprland 后再执行'
+if [[ "$quiet" -eq 0 ]]; then
+  if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || "${XDG_CURRENT_DESKTOP:-}" == *Hyprland* ]]; then
+    echo 'hyprctl reload'
+  else
+    echo 'hyprctl reload  # 若在图形会话外运行，登录 Hyprland 后再执行'
+  fi
+  echo '重新登录后 environment.d/ 才生效'
+  echo 'root 条目仍需按 install.sh 打印的 sudo 命令自己跑'
 fi
-echo '重新登录后 environment.d/ 才生效'
-echo 'root 条目仍需按 install.sh 打印的 sudo 命令自己跑'
 [[ "$apply" -eq 0 || ( "$tmux_blocked" -eq 0 && "$noctalia_failed" -eq 0 ) ]]
