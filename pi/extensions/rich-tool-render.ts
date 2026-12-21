@@ -444,8 +444,10 @@ class RichBashCard implements Component {
 						: phase === "warning"
 							? theme.fg("warning", "⚠")
 							: theme.fg("success", "✔");
+		const unsandboxedBadge =
+			view.args.unsandboxed === true ? ` ${theme.fg("warning", "[unsandboxed]")}` : "";
 		const header =
-			`${icon} ${theme.bold(theme.fg("toolTitle", "Bash"))}` +
+			`${icon} ${theme.bold(theme.fg("toolTitle", "Bash"))}${unsandboxedBadge}` +
 			(summary ? `${theme.fg("dim", " · ")}${theme.fg("muted", summary)}` : "");
 
 		const outLines: string[] = [renderBar("╭", "╮", header, innerWidth, border)];
