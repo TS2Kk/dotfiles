@@ -1,0 +1,29 @@
+{
+  "profiles": {
+    "mobile": {
+      "label": "Built-in eDP-1",
+      "notify_label": "Built-in eDP-1 (mobile)"
+    },
+    "docked-dp1": {
+      "label": "External DP-1",
+      "notify_label": "External DP-1 (docked-dp1)"
+    },
+    "docked-dp1-dual": {
+      "label": "Dual DP-1",
+      "notify_label": "Dual DP-1 + eDP-1 (docked-dp1-dual)"
+    },
+    "docked-dp2": {
+      "label": "Dual DP-2",
+      "notify_label": "Dual DP-2 + eDP-1 (docked-dp2)"
+    },
+    "docked-dp2-external": {
+      "label": "External DP-2",
+      "notify_label": "External DP-2 (docked-dp2-external)"
+    }
+  },
+  "topologies": {
+    "dp1": ["docked-dp1", "docked-dp1-dual"],
+    "dp2": ["docked-dp2", "docked-dp2-external"],
+    "mobile": ["mobile"]
+  }
+}

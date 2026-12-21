@@ -1,23 +1,14 @@
 import json
+from pathlib import Path
 
 from storage import Problem, run
 
 
 IPC_TIMEOUT = 2
 
-PROFILES = {
-    "mobile": "Built-in eDP-1",
-    "docked-dp1": "External DP-1",
-    "docked-dp1-dual": "Dual DP-1",
-    "docked-dp2": "Dual DP-2",
-    "docked-dp2-external": "External DP-2",
-}
-
-TOPOLOGY_PROFILES = {
-    "dp1": ("docked-dp1", "docked-dp1-dual"),
-    "dp2": ("docked-dp2", "docked-dp2-external"),
-    "mobile": ("mobile",),
-}
+_PROFILES_META = json.loads((Path(__file__).resolve().parent / "profiles.json").read_text(encoding="utf-8"))
+PROFILES = {name: spec["label"] for name, spec in _PROFILES_META["profiles"].items()}
+TOPOLOGY_PROFILES = {topo: tuple(names) for topo, names in _PROFILES_META["topologies"].items()}
 
 
 def connected():

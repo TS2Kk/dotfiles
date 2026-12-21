@@ -11,15 +11,21 @@ NSS key4.db at send time (the same thing Thunderbird itself does).
 Usage:
     mailsend --to a@b.c --subject "hi" --body-file /tmp/body.txt
     mailsend --from qq --to a@b.c --subject s --body -
+    mailsend --print-example-config > ~/.config/mailsend.json
 
-Needs ~/.local/lib/mailsend/firefox_decrypt.py to read the credential DB
-(get it from https://github.com/unode/firefox_decrypt).
+Account definitions are read from ~/.config/mailsend.json (override via
+MAILSEND_CONFIG). Needs `firefox_decrypt` on PATH (e.g. AUR `firefox-decrypt`)
+or `~/.local/lib/mailsend/firefox_decrypt.py` (override via MAILSEND_DECRYPTOR).
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import json
+import os
+import shutil
+import smtplib
+import ssl
 import subprocess
 import sys
 import urllib.error
@@ -28,14 +34,13 @@ import urllib.request
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 from pathlib import Path
-import smtplib
-import ssl
 
 HOME = Path.home()
 TB_DIR = HOME / ".config/thunderbird"
-DECRYPTOR = HOME / ".local/lib/mailsend/firefox_decrypt.py"
+DEFAULT_CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME") or (HOME / ".config")) / "mailsend.json"
+DEFAULT_DECRYPTOR = HOME / ".local/lib/mailsend/firefox_decrypt.py"
 
-ACCOUNTS = {
+PROVIDER_PRESETS: dict[str, dict] = {
     "gmail": {
         "host": "smtp.gmail.com",
         "port": 465,
@@ -43,12 +48,10 @@ ACCOUNTS = {
         "auth": "xoauth2",
         "login_url": "oauth://accounts.google.com",
         "token_url": "https://www.googleapis.com/oauth2/v3/token",
-        # Thunderbird's built-in "installed app" OAuth client. Not a secret:
-        # it ships in omni.ja and is useless without this account's token.
+        # Thunderbird's built-in "installed app" OAuth client (ships in omni.ja;
+        # useless without this account's NSS-stored refresh token).
         "client_id": "406964657835-aq8lmia8j95dhl1a2bvharmfk3t1hgqj.apps.googleusercontent.com",
         "client_secret": "kSmqreRr0qwBWJgbf5Y-PjSU",
-        "address": "melsrk116@gmail.com",
-        "display": "TS2Kk",
     },
     "qq": {
         "host": "smtp.qq.com",
@@ -56,16 +59,95 @@ ACCOUNTS = {
         "implicit_tls": True,
         "auth": "password",
         "login_url": "smtp://smtp.qq.com",
-        "address": "3203216748@qq.com",
-        "display": "TS2Kk",
     },
 }
-DEFAULT_ACCOUNT = "gmail"
+
+EXAMPLE_CONFIG = {
+    "default_account": "gmail",
+    "accounts": {
+        "gmail": {
+            "preset": "gmail",
+            "address": "you@gmail.com",
+            "display": "Your Name",
+        },
+        "qq": {
+            "preset": "qq",
+            "address": "123456@qq.com",
+            "display": "Your Name",
+        },
+    },
+}
 
 
-def find_profile(login_url: str) -> Path | None:
+def resolve_config_path() -> Path:
+    env_cfg = os.environ.get("MAILSEND_CONFIG", "").strip()
+    return Path(env_cfg).expanduser() if env_cfg else DEFAULT_CONFIG_PATH
+
+
+def load_accounts(config_path: Path | None = None) -> tuple[dict[str, dict], str]:
+    path = config_path or resolve_config_path()
+    if not path.is_file():
+        raise SystemExit(
+            f"missing mailsend config: {path}\n"
+            "Generate a template with: mailsend --print-example-config > ~/.config/mailsend.json"
+        )
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"failed to read {path}: {exc}") from None
+    if not isinstance(raw, dict) or not isinstance(raw.get("accounts"), dict) or not raw["accounts"]:
+        raise SystemExit(f"invalid mailsend config {path}: expected non-empty 'accounts' object")
+
+    accounts: dict[str, dict] = {}
+    for name, entry in raw["accounts"].items():
+        if not isinstance(entry, dict):
+            raise SystemExit(f"invalid account '{name}' in {path}")
+        merged: dict = {}
+        preset_name = entry.get("preset")
+        if preset_name:
+            if preset_name not in PROVIDER_PRESETS:
+                raise SystemExit(f"unknown preset '{preset_name}' for account '{name}'")
+            merged.update(PROVIDER_PRESETS[preset_name])
+        merged.update({k: v for k, v in entry.items() if k != "preset"})
+        for req_key in ("host", "port", "auth", "login_url", "address"):
+            if not merged.get(req_key):
+                raise SystemExit(f"account '{name}' in {path} missing required field '{req_key}'")
+        merged.setdefault("implicit_tls", True)
+        merged.setdefault("display", merged["address"].split("@")[0])
+        accounts[name] = merged
+
+    default_account = raw.get("default_account") or next(iter(accounts))
+    if default_account not in accounts:
+        raise SystemExit(f"default_account '{default_account}' not found in {path}")
+    return accounts, default_account
+
+
+def resolve_decryptor() -> list[str]:
+    env_dec = os.environ.get("MAILSEND_DECRYPTOR", "").strip()
+    if env_dec:
+        p = Path(env_dec).expanduser()
+        if p.is_file():
+            return [sys.executable, str(p)] if p.suffix == ".py" else [str(p)]
+        raise SystemExit(f"MAILSEND_DECRYPTOR not found: {p}")
+
+    for cmd_name in ("firefox_decrypt", "firefox-decrypt"):
+        found = shutil.which(cmd_name)
+        if found:
+            return [found]
+
+    if DEFAULT_DECRYPTOR.is_file():
+        return [sys.executable, str(DEFAULT_DECRYPTOR)]
+
+    raise SystemExit(
+        "missing firefox_decrypt helper.\n"
+        "Install via AUR (e.g. `yay -S firefox-decrypt`) or place the script at:\n"
+        f"  {DEFAULT_DECRYPTOR}"
+    )
+
+
+def find_profile(login_url: str, tb_dir: Path = TB_DIR) -> Path | None:
     """Locate the Thunderbird profile whose logins.json holds this login."""
-    for logins in sorted(TB_DIR.glob("*/logins.json")):
+    for logins in sorted(tb_dir.glob("*/logins.json")):
         try:
             data = json.loads(logins.read_text(encoding="utf-8", errors="replace"))
         except Exception:
@@ -78,13 +160,8 @@ def find_profile(login_url: str) -> Path | None:
 
 def read_credential(profile: Path, login_url: str) -> tuple[str, str]:
     """Return (user, secret) for login_url, decrypted by firefox_decrypt."""
-    if not DECRYPTOR.is_file():
-        raise SystemExit(f"missing helper: {DECRYPTOR}")
-    proc = subprocess.run(
-        [sys.executable, str(DECRYPTOR), "-f", "json", str(profile)],
-        capture_output=True,
-        text=True,
-    )
+    cmd = [*resolve_decryptor(), "-f", "json", str(profile)]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise SystemExit(
             "credential decryption failed (primary password set?):\n"
@@ -155,6 +232,8 @@ def read_body(args) -> str:
             return sys.stdin.read()
         return Path(args.body_file).read_text(encoding="utf-8")
     if args.body is not None:
+        if args.body == "-":
+            return sys.stdin.read()
         return args.body
     raise SystemExit("need --body or --body-file")
 
@@ -188,12 +267,13 @@ def build_message(args, acct: dict) -> EmailMessage:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Send mail via a Thunderbird account.")
-    ap.add_argument("--from", dest="sender", default=DEFAULT_ACCOUNT,
-                    choices=sorted(ACCOUNTS))
-    ap.add_argument("--to", action="append", required=True, metavar="ADDR")
+    ap.add_argument("--print-example-config", action="store_true",
+                    help="print an example ~/.config/mailsend.json and exit")
+    ap.add_argument("--from", dest="sender", help="account key from mailsend.json")
+    ap.add_argument("--to", action="append", metavar="ADDR")
     ap.add_argument("--cc", action="append", default=[], metavar="ADDR")
     ap.add_argument("--bcc", action="append", default=[], metavar="ADDR")
-    ap.add_argument("--subject", required=True)
+    ap.add_argument("--subject")
     ap.add_argument("--body", help="inline body text, or '-' for stdin")
     ap.add_argument("--body-file", metavar="PATH")
     ap.add_argument("--attach", action="append", metavar="PATH")
@@ -202,23 +282,35 @@ def main() -> int:
     ap.add_argument("--in-reply-to")
     ap.add_argument("--references")
     ap.add_argument("--dry-run", action="store_true",
-                    help="build and print, do not send")
+                    help="build and print message without decrypting credentials or sending")
     args = ap.parse_args()
 
-    acct = ACCOUNTS[args.sender]
-    profile = find_profile(acct["login_url"])
-    if profile is None:
-        raise SystemExit(f"no Thunderbird credential for {acct['login_url']}")
-    username, secret = read_credential(profile, acct["login_url"])
+    if args.print_example_config:
+        print(json.dumps(EXAMPLE_CONFIG, indent=2))
+        return 0
+
+    if not args.to or not args.subject:
+        ap.error("--to and --subject are required")
+
+    accounts, default_account = load_accounts()
+    sender = args.sender or default_account
+    if sender not in accounts:
+        raise SystemExit(f"unknown account '{sender}' (available: {', '.join(sorted(accounts))})")
+    acct = accounts[sender]
     msg = build_message(args, acct)
     recipients = args.to + args.cc + args.bcc
 
     if args.dry_run:
-        print(f"account : {args.sender}  {acct['host']}:{acct['port']}  auth={acct['auth']}")
-        print(f"profile : {profile}")
-        print(f"auth as : {username}")
+        print(f"account : {sender}  {acct['host']}:{acct['port']}  auth={acct['auth']}")
+        print(f"from    : {acct['address']}")
+        print(f"to      : {', '.join(recipients)}")
         print(msg.as_string())
         return 0
+
+    profile = find_profile(acct["login_url"])
+    if profile is None:
+        raise SystemExit(f"no Thunderbird credential for {acct['login_url']}")
+    username, secret = read_credential(profile, acct["login_url"])
 
     ctx = ssl.create_default_context()
     if acct["implicit_tls"]:

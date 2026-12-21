@@ -89,8 +89,14 @@ case "$1" in
       removed=$(comm -23 "$tmp/old" "$tmp/new" | wc -l)
       echo "$kind：新增 $added，移除 $removed"
       if [[ "$apply" -eq 1 ]]; then
-        cp -- "$tmp/new" "$DIR/$kind.txt"
-        echo "  已写入 packages/$kind.txt（$(wc -l < "$DIR/$kind.txt") 个）"
+        staged=$(mktemp "$DIR/.${kind}.txt.XXXXXX")
+        if cp -- "$tmp/new" "$staged" && chmod 644 -- "$staged" && mv -fT -- "$staged" "$DIR/$kind.txt"; then
+          echo "  已写入 packages/$kind.txt（$(wc -l < "$DIR/$kind.txt") 个）"
+        else
+          rm -f -- "$staged" || true
+          echo "  写入 packages/$kind.txt 失败" >&2
+          exit 1
+        fi
       elif [[ "$added" -gt 0 || "$removed" -gt 0 ]]; then
         diff -u "$tmp/old" "$tmp/new" | sed -n '3,22{s/^/  /;p;}' || [[ $? -eq 1 ]]
       fi

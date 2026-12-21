@@ -51,16 +51,39 @@ export VISUAL="nvim"
 # 与 environment.d/qt-theme.conf 一致；覆盖旧会话继承的 qt5ct。
 export QT_QPA_PLATFORMTHEME=qt6ct
 
-# Clash Verge 代理
-export http_proxy=http://127.0.0.1:7897
-export https_proxy=http://127.0.0.1:7897
-export all_proxy=socks5://127.0.0.1:7897
+# Clash Verge 代理：优先复用 environment.d/proxy.conf 单一来源，缺失时回退默认值
+typeset __proxy_conf="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/proxy.conf"
+typeset __proxy_conf_bypass=""
+if [[ -r "$__proxy_conf" ]]; then
+    while IFS='=' read -r __pk __pv || [[ -n "$__pk" ]]; do
+        __pv="${__pv%$'\r'}"
+        if [[ "$__pv" == \"*\" && "$__pv" == *\" ]]; then
+            __pv="${__pv#\"}"
+            __pv="${__pv%\"}"
+        elif [[ "$__pv" == \'*\' && "$__pv" == *\' ]]; then
+            __pv="${__pv#\'}"
+            __pv="${__pv%\'}"
+        fi
+        case "$__pk" in
+            http_proxy|https_proxy|all_proxy|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY)
+                export "$__pk=$__pv"
+                ;;
+            no_proxy|NO_PROXY)
+                __proxy_conf_bypass+="${__proxy_conf_bypass:+,}$__pv"
+                ;;
+        esac
+    done < "$__proxy_conf"
+    unset __pk __pv
+fi
+export http_proxy="${http_proxy:-http://127.0.0.1:7897}"
+export https_proxy="${https_proxy:-http://127.0.0.1:7897}"
+export all_proxy="${all_proxy:-socks5h://127.0.0.1:7897}"
 # 本地开发服务直连；保留已有例外。
 typeset -aU __proxy_bypass
-__proxy_bypass=(localhost 127.0.0.1 ::1 "${(@s:,:)no_proxy}" "${(@s:,:)NO_PROXY}")
+__proxy_bypass=(localhost 127.0.0.1 ::1 "${(@s:,:)__proxy_conf_bypass}" "${(@s:,:)no_proxy}" "${(@s:,:)NO_PROXY}")
 export no_proxy="${(j:,:)${(@)__proxy_bypass:#}}"
 export NO_PROXY="$no_proxy"
-unset __proxy_bypass
+unset __proxy_bypass __proxy_conf __proxy_conf_bypass
 
 if (( __have_tty )); then
     # Enable Powerlevel10k instant prompt

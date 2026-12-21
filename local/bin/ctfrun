@@ -21,14 +21,11 @@
 # 网络: 默认 --net=none（只有 lo），但经宿主代理只放行 libc.rip:443（LibcSearcher
 #       需要），其它目标一律不可达。放开网络意味着样本会用"你的网络身份"对外
 #       发流量（扫描/攻击内网、当跳板都会被追溯到你的链路），只在题目确实需要
-#       连服务器时用。注意 firejail 的 --net=<网卡>/--netfilter 在本机不可用
-#       （wifi 驱动不支持 macvlan，见 README 踩坑记录），所以只有"断网/联网"
-#       两档，没有中间档。
+#       连服务器时用。
 #
 # 隔离: 家目录换成空 tmpfs，只注入"当前目录" -> 看不到 ~/.ssh、~/.hermes、
 #       ~/Documents；无 DBus/声音/3D；丢光 capability；禁止 setuid 提权；
-#       seccomp 过滤危险 syscall；进程数上限 2000。系统目录(/usr /lib /etc)
-#       仍可见但不可写——否则动态链接的程序跑不起来。
+#       seccomp 过滤危险 syscall；进程数上限 2000。
 
 set -euo pipefail
 
@@ -36,305 +33,30 @@ usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
 }
 
-net_isolate=1
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -n|--net)   net_isolate=0; shift ;;
-    --no-net)   net_isolate=1; shift ;;
-    -h|--help)  usage; exit 0 ;;
-    *)          break ;;
-  esac
-done
-
-sandbox_pwd="$(pwd -P)"
-
-case "$sandbox_pwd" in
-  "$HOME"|"/")
-    echo "✗ 不要在 $sandbox_pwd 里跑: 白名单=当前目录, 在这里跑样本能看到整个家目录。" >&2
-    echo "  请先 cd 到专门的样本目录(例如 ~/samples/bin/<题目>)。" >&2
-    exit 1 ;;
-  /tmp|/var/tmp|/dev/shm)
-    echo "⚠ 当前目录是世界可写的共享目录, 任何人都能往里放文件。" >&2 ;;
-esac
-
-# 按实际目录生成稳定名称，网络模式分开，避免默认断网时误入联网沙箱。
-sandbox_key="$(printf '%s' "$sandbox_pwd" | sha256sum)"
-sandbox_name="ctf-${UID}-${net_isolate}-${sandbox_key:0:24}"
-
-jail_opts=(
-  --whitelist="$sandbox_pwd"
-  --private-tmp
-  --private-dev
-  --nodbus
-  --nosound
-  --no3d
-  --caps.drop=all
-  --nonewprivs
-  --seccomp
-  --rlimit-nproc=2000
-  --allow-debuggers
-  --quiet
-)
-
-if [ "$net_isolate" -eq 1 ]; then
-  jail_opts+=( --net=none )
-else
-  echo "⚠ network enabled: the sample can send traffic as you (scan/attack the LAN, act as a pivot)." >&2
+SCRIPT_DIR="$(cd -- "$(dirname -- "$(realpath -- "$0")")" && pwd)"
+LIB_DIR="${CTFRUN_LIB:-}"
+if [[ -z "$LIB_DIR" ]]; then
+  if [[ -f "$SCRIPT_DIR/../lib/ctfrun/common.sh" ]]; then
+    LIB_DIR="$SCRIPT_DIR/../lib/ctfrun"
+  else
+    LIB_DIR="$HOME/.local/lib/ctfrun"
+  fi
 fi
+# shellcheck source=../lib/ctfrun/common.sh
+source "$LIB_DIR/common.sh"
+
+ctfrun_parse_opts "$@"
+shift "$CTFRUN_SHIFT"
+ctfrun_init_sandbox
 
 [ "$#" -eq 0 ] && set -- ./chall
 
-export DEBUGINFOD_URLS=
+ctfrun_setup_libcrip_proxy "$LIB_DIR"
 
-# 默认断网时只给 Python 放行 libc.rip:443：宿主 helper 监听 /run/user/$UID 下的
-# Unix socket 并把允许的 CONNECT 转发到本机 7897 代理；沙箱里用临时
-# sitecustomize.py 把 requests 对 127.0.0.1:7897 的连接改走该 Unix socket。
-# 不监听沙箱内 TCP，也不额外 fork 沙箱进程，样本退出码不受影响。
-if [ "$net_isolate" -eq 1 ]; then
-  proxy_base="/run/user/$UID"
-  if [ -d "$proxy_base" ] && [ -w "$proxy_base" ]; then
-    proxy_dir="$proxy_base/ctfrun-proxy-$$-${RANDOM}"
-    proxy_sock="$proxy_dir/proxy.sock"
-    proxy_ready="$proxy_dir/ready"
-    if mkdir -m 700 -- "$proxy_dir"; then
-      cat > "$proxy_dir/sitecustomize.py" <<'PY'
-import os, socket
-
-_SOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proxy.sock")
-_orig_connect = socket.socket.connect
-
-def _connect(self, address):
-    if (
-        self.family in (socket.AF_INET, socket.AF_INET6)
-        and isinstance(address, tuple)
-        and len(address) >= 2
-        and address[0] in ("127.0.0.1", "localhost", "::1")
-        and address[1] == 7897
-    ):
-        unix = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            timeout = self.gettimeout()
-            if timeout is not None:
-                unix.settimeout(timeout)
-            unix.connect(_SOCK)
-            os.dup2(unix.fileno(), self.fileno())
-        finally:
-            unix.close()
-        return None
-    return _orig_connect(self, address)
-
-socket.socket.connect = _connect
-PY
-      python3 - "$proxy_sock" "$proxy_ready" "$proxy_dir" <<'PY' >/dev/null 2>&1 &
-import os, select, shutil, signal, socket, sys, threading, urllib.parse
-
-sock_path, ready_path, proxy_dir = sys.argv[1], sys.argv[2], sys.argv[3]
-orig_ppid = os.getppid()
-
-def upstream_endpoint():
-    for key in ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"):
-        value = os.environ.get(key, "").strip()
-        if not value:
-            continue
-        if "://" not in value:
-            value = "http://" + value
-        try:
-            parsed = urllib.parse.urlsplit(value)
-            if parsed.scheme == "http" and parsed.hostname:
-                return parsed.hostname, parsed.port or 80
-        except ValueError:
-            pass
-    return "127.0.0.1", 7897
-
-upstream_host, upstream_port = upstream_endpoint()
-ALLOWED = b"libc.rip:443"
-
-def read_head(sock):
-    data = b""
-    while b"\r\n\r\n" not in data:
-        chunk = sock.recv(4096)
-        if not chunk:
-            return None, b""
-        data += chunk
-        if len(data) > 65536:
-            return None, b""
-    head, rest = data.split(b"\r\n\r\n", 1)
-    return head, rest
-
-def handle(conn):
-    up = None
-    try:
-        conn.settimeout(10)
-        head, rest = read_head(conn)
-        if head is None:
-            return
-        parts = head.split(b"\r\n", 1)[0].split()
-        if len(parts) < 3 or parts[0].upper() != b"CONNECT" or parts[1].lower() != ALLOWED:
-            try:
-                conn.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            except OSError:
-                pass
-            return
-        up = socket.create_connection((upstream_host, upstream_port), timeout=10)
-        up.sendall(b"CONNECT libc.rip:443 HTTP/1.1\r\nHost: libc.rip:443\r\n\r\n")
-        rhead, rrest = read_head(up)
-        if rhead is None:
-            return
-        status = rhead.split(b"\r\n", 1)[0].split()
-        if len(status) < 2 or status[1] != b"200":
-            try:
-                conn.sendall(rhead + b"\r\n\r\n" + rrest)
-            except OSError:
-                pass
-            return
-        conn.sendall(rhead + b"\r\n\r\n" + rrest + rest)
-        conn.settimeout(None)
-        up.settimeout(None)
-        pair = {conn: up, up: conn}
-        while True:
-            ready, _, _ = select.select([conn, up], [], [], 120)
-            if not ready:
-                return
-            for src in ready:
-                data = src.recv(65536)
-                if not data:
-                    return
-                pair[src].sendall(data)
-    except OSError:
-        pass
-    finally:
-        for s in (conn, up):
-            if s is not None:
-                try:
-                    s.close()
-                except OSError:
-                    pass
-
-def main():
-    srv = None
-    active = [0]
-    lock = threading.Lock()
-
-    def worker(conn):
-        try:
-            handle(conn)
-        finally:
-            with lock:
-                active[0] -= 1
-
-    try:
-        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        srv.bind(sock_path)
-        os.chmod(sock_path, 0o600)
-        srv.listen(32)
-        srv.settimeout(1.0)
-        with open(ready_path, "w") as f:
-            f.write(str(os.getpid()))
-        while os.getppid() == orig_ppid:
-            try:
-                conn, _ = srv.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            with lock:
-                if active[0] >= 16:
-                    try:
-                        conn.close()
-                    except OSError:
-                        pass
-                    continue
-                active[0] += 1
-            threading.Thread(target=worker, args=(conn,), daemon=True).start()
-    except OSError:
-        pass
-    finally:
-        if srv is not None:
-            try:
-                srv.close()
-            except OSError:
-                pass
-        shutil.rmtree(proxy_dir, ignore_errors=True)
-
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))
-signal.signal(signal.SIGINT, signal.SIG_IGN)
-signal.signal(signal.SIGQUIT, signal.SIG_IGN)
-main()
-PY
-      proxy_helper=$!
-      proxy_ready_ok=0
-      for _ in {1..100}; do
-        if [ -e "$proxy_ready" ]; then
-          proxy_ready_ok=1
-          break
-        fi
-        if ! kill -0 "$proxy_helper" 2>/dev/null; then
-          break
-        fi
-        sleep 0.05
-      done
-      if [ "$proxy_ready_ok" -eq 1 ]; then
-        export PYTHONPATH="$proxy_dir${PYTHONPATH:+:$PYTHONPATH}"
-        export http_proxy=http://127.0.0.1:7897
-        export https_proxy=http://127.0.0.1:7897
-        export HTTP_PROXY=http://127.0.0.1:7897
-        export HTTPS_PROXY=http://127.0.0.1:7897
-        export all_proxy=http://127.0.0.1:7897
-        export ALL_PROXY=http://127.0.0.1:7897
-        export no_proxy=localhost,127.0.0.1,::1
-        export NO_PROXY=localhost,127.0.0.1,::1
-      else
-        echo "⚠ libc.rip 代理未就绪；保持完全断网（LibcSearcher 会失败）" >&2
-        kill "$proxy_helper" 2>/dev/null || true
-        rm -rf -- "$proxy_dir"
-      fi
-    else
-      echo "⚠ $proxy_dir 不可用；保持完全断网（LibcSearcher 会失败）" >&2
-    fi
-  else
-    echo "⚠ $proxy_base 不可用；保持完全断网（LibcSearcher 会失败）" >&2
-  fi
-fi
-
-# 终端 + 进程组: 沙箱的 PID namespace 让 getpgrp() 读到 0，gdb 之类的交互程序会
-# 被 SIGTTOU/SIGTTIN 挂起。先忽略 TTOU，再用同一个进程接管终端后 exec。
+# 终端 + 进程组: 沙箱的 PID namespace 让 getpgrp() 读到 0，交互程序会被 SIGTTOU/SIGTTIN 挂起。
 trap '' TTOU
 
 # join-or-start 必须紧挨命令：加入时它后面的参数会被当作待执行程序。
-exec firejail "${jail_opts[@]}" --join-or-start="$sandbox_name" python3 -c '
-import os, shutil, sys
-
-args = sys.argv[1:]
-# 裸文件名补 ./(execvp 不会在当前目录找): demo -> ./demo
-if args and not args[0].startswith("-") and "/" not in args[0] and os.path.exists(args[0]):
-    if not os.access(args[0], os.X_OK):
-        sys.exit("✗ %s 存在但没有执行位 -> chmod +x %s" % (args[0], args[0]))
-    args[0] = "./" + args[0]
-
-def fail(msg):
-    sys.exit(msg)
-
-# 先自己判定"找不到"，别让 execvp 的 EACCES 把两种情况混成一句
-# (PATH 里若存在不可遍历的目录，execvpe 会把"没这个命令"报成 PermissionError)
-if "/" in args[0]:
-    if not os.path.exists(args[0]):
-        fail("✗ 找不到 %s" % args[0])
-    if not os.access(args[0], os.X_OK):
-        fail("✗ %s 存在但没有执行位 -> chmod +x %s" % (args[0], args[0]))
-else:
-    if shutil.which(args[0]) is None:
-        fail("✗ 找不到 %s: 当前目录没有 ./%s，PATH 里也没有" % (args[0], args[0]))
-
-if os.isatty(0):
-    try:
-        os.setpgid(0, 0)
-        os.tcsetpgrp(0, os.getpgrp())
-    except OSError:
-        pass
-
-try:
-    os.execvp(args[0], args)
-except OSError as e:
-    fail("✗ 启动 %s 失败: %s" % (args[0], e))
-' "$@"
+# exec_helper.py 位于白名单外时不可见，因此读取其内容传给 python3 -c。
+helper_code="$(cat -- "$LIB_DIR/exec_helper.py")"
+exec firejail "${CTFRUN_JAIL_OPTS[@]}" --join-or-start="$CTFRUN_SANDBOX_NAME" python3 -c "$helper_code" run "$@"
