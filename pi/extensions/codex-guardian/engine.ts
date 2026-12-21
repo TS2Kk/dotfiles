@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AssistantMessage, Context, Model, Tool } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -76,8 +76,26 @@ class SimpleCircuitBreaker {
 	}
 }
 
+const SECRET_REDACTION_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+	[/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "[REDACTED_PRIVATE_KEY]"],
+	[/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [REDACTED]"],
+	[/([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi, "$1[REDACTED]$3"],
+	[/\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bpoa]-[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{24,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b/g, "[REDACTED_TOKEN]"],
+	[/\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g, "[REDACTED_BOT_TOKEN]"],
+	[/(\b(?:api[_-]?key|token|secret|password|passwd|auth[_-]?token|access[_-]?token|refresh[_-]?token)\s*[=:]\s*)([^\s'"&;]+)/gi, "$1[REDACTED]"],
+	[/(--(?:token|password|passwd|secret|api-key|auth)\s+)([^\s'"]+)/gi, "$1[REDACTED]"],
+];
+
+export function redactSecrets(text: string): string {
+	let out = text;
+	for (const [pattern, replacement] of SECRET_REDACTION_PATTERNS) {
+		out = out.replace(pattern, replacement);
+	}
+	return out;
+}
+
 function summarizeValue(value: string, maxLen = 90): string {
-	const oneLine = value.replace(/\s+/g, " ").trim();
+	const oneLine = redactSecrets(value).replace(/\s+/g, " ").trim();
 	return oneLine.length > maxLen ? `${oneLine.slice(0, maxLen - 1)}…` : oneLine;
 }
 
@@ -174,7 +192,7 @@ export class GuardianEngine {
 			riskLevel: decision.riskLevel,
 			riskScore: decision.riskScore,
 			userAuthorization: decision.userAuthorization,
-			rationale: decision.rationale,
+			rationale: redactSecrets(decision.rationale),
 			durationMs: decision.durationMs,
 			modelId: decision.modelId,
 		};
@@ -187,9 +205,20 @@ export class GuardianEngine {
 
 		if (this.writeAuditFile) {
 			try {
-				const logPath = join(this.agentDir, "logs", "codex-guardian-audit.jsonl");
-				mkdirSync(dirname(logPath), { recursive: true });
-				appendFileSync(logPath, `${JSON.stringify(entry)}\n`, "utf8");
+				const logDir = join(this.agentDir, "logs");
+				const logPath = join(logDir, "codex-guardian-audit.jsonl");
+				mkdirSync(logDir, { recursive: true, mode: 0o700 });
+				try {
+					chmodSync(logDir, 0o700);
+				} catch {
+					// ignore permission tightening errors
+				}
+				appendFileSync(logPath, `${JSON.stringify(entry)}\n`, { encoding: "utf8", mode: 0o600 });
+				try {
+					chmodSync(logPath, 0o600);
+				} catch {
+					// ignore permission tightening errors
+				}
 			} catch {
 				// Never block or throw on audit log IO errors.
 			}

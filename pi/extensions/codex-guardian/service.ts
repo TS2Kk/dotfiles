@@ -13,7 +13,6 @@ import type {
  * per-extension module isolation (`moduleCache: false`).
  */
 const GUARDIAN_SERVICES_KEY = Symbol.for("pi:codex-guardian:session-services");
-const GUARDIAN_DEFAULT_KEY = Symbol.for("pi:codex-guardian:default-service");
 const PERMISSION_SYSTEM_SERVICES_KEY = Symbol.for(
 	"@gotgenes/pi-permission-system:session-services",
 );
@@ -106,36 +105,26 @@ export function publishGuardianService(
 	sessionId: string | undefined,
 	service: GuardianService,
 ): void {
-	const store = globalThis as Record<symbol, unknown>;
 	if (sessionId) {
 		getGuardianMap().set(sessionId, service);
 	}
-	store[GUARDIAN_DEFAULT_KEY] = service;
 }
 
 export function unpublishGuardianService(
 	sessionId: string | undefined,
 	service: GuardianService,
 ): void {
-	const store = globalThis as Record<symbol, unknown>;
 	if (sessionId) {
 		const map = getGuardianMap();
 		if (map.get(sessionId) === service) {
 			map.delete(sessionId);
 		}
 	}
-	if (store[GUARDIAN_DEFAULT_KEY] === service) {
-		delete store[GUARDIAN_DEFAULT_KEY];
-	}
 }
 
 export function getGuardianService(sessionId?: string): GuardianService | undefined {
-	if (sessionId) {
-		const exact = getGuardianMap().get(sessionId);
-		if (exact) return exact;
-	}
-	const store = globalThis as Record<symbol, unknown>;
-	return store[GUARDIAN_DEFAULT_KEY] as GuardianService | undefined;
+	if (!sessionId) return undefined;
+	return getGuardianMap().get(sessionId);
 }
 
 export function getPermissionsServiceFromGlobal(

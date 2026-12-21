@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type {
@@ -11,6 +11,7 @@ import type {
 } from "./types.ts";
 
 export const CONFIG_FILENAME = "codex-guardian.json";
+export const POLICY_FILENAME = "codex-guardian.policy.json";
 
 const VALID_REVIEWERS = new Set<ReviewerMode>(["auto", "user"]);
 const VALID_PROFILES = new Set<GuardianProfile>(["local", "telegram"]);
@@ -25,6 +26,10 @@ export function resolveAgentDir(): string {
 
 export function getGlobalGuardianConfigPath(agentDir = resolveAgentDir()): string {
 	return join(agentDir, CONFIG_FILENAME);
+}
+
+export function getGlobalGuardianPolicyPath(agentDir = resolveAgentDir()): string {
+	return join(agentDir, POLICY_FILENAME);
 }
 
 export function getProjectGuardianConfigPath(cwd: string): string {
@@ -193,9 +198,25 @@ export function normalizeGuardianConfig(
 	};
 }
 
+function parseRulesArray(raw: unknown): ExecPolicyRule[] {
+	const rules: ExecPolicyRule[] = [];
+	if (Array.isArray(raw)) {
+		for (const item of raw) {
+			const clean = sanitizeRule(item);
+			if (clean) rules.push(clean);
+		}
+	}
+	return rules;
+}
+
 /**
- * Load global Guardian config and optionally append project-local execpolicy rules
- * ONLY when `projectTrusted === true`.
+ * Load global Guardian config from two layers:
+ * 1. Managed baseline policy (`codex-guardian.policy.json`, updated by `install.sh --apply`):
+ *    provides baseline `rules`, `instructions`, and defaults.
+ * 2. User runtime state (`codex-guardian.json`, preserved across installs and mutated by `/guardian`):
+ *    provides user preference overrides (`reviewer`, `provider`, `model`, `maxAutoApproveRisk`, etc.)
+ *    and optional `extraRules`. When no separate policy file exists, falls back to single-file mode.
+ * 3. Optional project-local `.pi/codex-guardian.json` rules ONLY when `projectTrusted === true`.
  *
  * Security invariant: project-local config can NEVER weaken global `strictAutoReview`,
  * raise `maxAutoApproveRisk`, lower `minAuthorizationForMedium`, override global `deny`/`prompt`
@@ -208,16 +229,43 @@ export function loadGuardianConfig(options: {
 }): GuardianConfig {
 	const agentDir = options.agentDir ?? resolveAgentDir();
 	const inferredProfile: GuardianProfile = agentDir.endsWith("/telegram") ? "telegram" : "local";
-	const globalRaw = parseRawConfigObject(getGlobalGuardianConfigPath(agentDir));
-	const base = normalizeGuardianConfig(globalRaw, inferredProfile);
+	const policyRaw = parseRawConfigObject(getGlobalGuardianPolicyPath(agentDir));
+	const userRaw = parseRawConfigObject(getGlobalGuardianConfigPath(agentDir));
+
+	let base: GuardianConfig;
+	if (policyRaw) {
+		// Merge baseline policy with user runtime overrides while always keeping managed baseline rules/instructions.
+		const merged: Record<string, unknown> = { ...policyRaw };
+		if (userRaw) {
+			for (const key of [
+				"reviewer",
+				"provider",
+				"model",
+				"maxAutoApproveRisk",
+				"minAuthorizationForMedium",
+				"timeoutMs",
+				"strictAutoReview",
+			]) {
+				if (key in userRaw) {
+					merged[key] = userRaw[key];
+				}
+			}
+		}
+		base = normalizeGuardianConfig(merged, inferredProfile);
+		if (userRaw && Array.isArray(userRaw.extraRules)) {
+			base.rules.push(...parseRulesArray(userRaw.extraRules));
+		}
+	} else {
+		base = normalizeGuardianConfig(userRaw, inferredProfile);
+		if (userRaw && Array.isArray(userRaw.extraRules)) {
+			base.rules.push(...parseRulesArray(userRaw.extraRules));
+		}
+	}
 
 	if (options.cwd && options.projectTrusted === true) {
 		const projectRaw = parseRawConfigObject(getProjectGuardianConfigPath(options.cwd));
 		if (projectRaw && Array.isArray(projectRaw.rules)) {
-			for (const item of projectRaw.rules) {
-				const clean = sanitizeRule(item);
-				if (clean) base.rules.push(clean);
-			}
+			base.rules.push(...parseRulesArray(projectRaw.rules));
 		}
 	}
 
@@ -229,8 +277,15 @@ export function saveGlobalGuardianPatch(
 	agentDir = resolveAgentDir(),
 ): string {
 	const targetPath = getGlobalGuardianConfigPath(agentDir);
+	const hasSeparatePolicy = existsSync(getGlobalGuardianPolicyPath(agentDir));
 	const existing = parseRawConfigObject(targetPath) ?? {};
 	const next: Record<string, unknown> = { ...existing };
+
+	if (hasSeparatePolicy) {
+		// Avoid freezing stale baseline rules/instructions into the state override file.
+		delete next.rules;
+		delete next.instructions;
+	}
 
 	for (const [key, value] of Object.entries(patch)) {
 		if (value === undefined) {
@@ -240,9 +295,21 @@ export function saveGlobalGuardianPatch(
 		}
 	}
 
-	mkdirSync(dirname(targetPath), { recursive: true });
+	mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
 	const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
-	writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+	const content = `${JSON.stringify(next, null, 2)}\n`;
+	const fd = openSync(tmpPath, "w", 0o600);
+	try {
+		writeSync(fd, content, 0, "utf8");
+		fsyncSync(fd);
+	} finally {
+		closeSync(fd);
+	}
 	renameSync(tmpPath, targetPath);
+	try {
+		chmodSync(targetPath, 0o600);
+	} catch {
+		// ignore permission tightening errors
+	}
 	return targetPath;
 }

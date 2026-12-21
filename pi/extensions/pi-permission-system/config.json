@@ -2,10 +2,16 @@
   "authorizerChain": [
     "codex-guardian"
   ],
-  "doublePressToConfirm": false,
+  "doublePressToConfirm": true,
   "promptNotifications": [
     "bell"
   ],
+  "shellTools": {
+    "interactive_shell": {
+      "commandArgument": "command",
+      "workdirArgument": "cwd"
+    }
+  },
   "permission": {
     "*": "allow",
     "interactive_shell": "ask",
@@ -25,11 +31,26 @@
       "~/.pi/agent/auth.json": "deny",
       "~/.pi/agent/telegram.json": "deny",
       "~/.pi/agent/web-search.json": "deny",
+      "~/.pi/agent/settings.json": "deny",
+      "~/.pi/agent/codex-guardian.json": "deny",
+      "~/.pi/agent/codex-guardian.policy.json": "deny",
+      "~/.pi/agent/extensions/pi-permission-system/config.json": "deny",
+      "~/.pi/agent/sessions/*": "deny",
+      "~/.pi/agent/logs/*": "deny",
+      "~/.pi/telegram/auth.json": "deny",
       "~/.pi/telegram/telegram.json": "deny",
+      "~/.pi/telegram/settings.json": "deny",
+      "~/.pi/telegram/codex-guardian.json": "deny",
+      "~/.pi/telegram/codex-guardian.policy.json": "deny",
+      "~/.pi/telegram/extensions/pi-permission-system/config.json": "deny",
+      "~/.pi/telegram/sessions/*": "deny",
+      "~/.pi/telegram/logs/*": "deny",
       "~/.omp/agent/*": "deny",
       "~/.hermes/*": "deny",
       "~/.config/gh/*": "deny",
       "~/.thunderbird/*": "deny",
+      "~/.config/thunderbird/*": "deny",
+      "~/.local/share/keyrings/*": "deny",
       "~/.aws/*": "deny",
       "~/.kube/*": "deny"
     },
@@ -40,20 +61,28 @@
       "*": "ask",
       "/tmp/*": "allow",
       "/dev/null": "allow",
-      "/usr/*": "allow",
-      "/lib/*": "allow",
-      "/lib64/*": "allow",
-      "/opt/*": "allow",
-      "/proc/*": "allow",
-      "/sys/*": "allow"
+      "~/.pi/agent/AGENTS.md": "deny",
+      "~/.pi/agent/APPEND_SYSTEM.md": "deny",
+      "~/.pi/agent/skills/*": "deny",
+      "~/.pi/agent/extensions/*": "deny",
+      "~/.pi/agent/agents/*": "deny",
+      "~/.pi/telegram/AGENTS.md": "deny",
+      "~/.pi/telegram/extensions/*": "deny"
     },
     "bash": {
       "*": "allow",
       "rm -rf /": "deny",
-      "rm -rf /*": "deny",
-      "rm -rf /tmp/*": "allow",
-      "rm -rf ~*": "deny",
-      "rm -rf $HOME*": "deny",
+      "rm -rf /.*": "deny",
+      "rm -rf /etc*": "deny",
+      "rm -rf /usr*": "deny",
+      "rm -rf /var*": "deny",
+      "rm -rf /home": "deny",
+      "rm -rf /home/": "deny",
+      "rm -rf ~": "deny",
+      "rm -rf ~/": "deny",
+      "rm -rf $HOME": "deny",
+      "rm -rf $HOME/": "deny",
+      "rm -rf *..*": "deny",
       "dd *": "deny",
       "mkfs*": "deny",
       "shutdown*": "deny",

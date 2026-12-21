@@ -40,10 +40,13 @@ function buildRequestFromPermissionDetails(
 		details.target ??
 		details.value ??
 		surface;
-	const command =
-		surface === "bash" || toolName === "bash"
-			? (details.command ?? facts?.executedUnit ?? facts?.value ?? value)
-			: undefined;
+	const isShellSurface =
+		surface === "bash" ||
+		toolName === "bash" ||
+		toolName === "interactive_shell";
+	const command = isShellSurface
+		? (details.command ?? facts?.executedUnit ?? facts?.value ?? value)
+		: undefined;
 	const forwarded = Boolean(details.forwarding || facts?.requester?.forwarded);
 	const requesterAgentName =
 		details.forwarding?.requesterAgentName ??
@@ -224,7 +227,7 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 
 	pi.events.on(PERMISSIONS_READY_CHANNEL, (event: unknown) => {
 		const sessionId = (event as { sessionId?: unknown } | undefined)?.sessionId;
-		if (typeof sessionId === "string" && sessionId.length > 0) {
+		if (typeof sessionId === "string" && sessionId.length > 0 && sessionId === activeSessionId) {
 			registerWithPermissionSystem(sessionId);
 		}
 	});

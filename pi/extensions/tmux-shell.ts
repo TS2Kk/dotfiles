@@ -2,6 +2,13 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { formatGuardianDenialMessage } from "./codex-guardian/engine.ts";
+import { getGuardianService } from "./codex-guardian/service.ts";
+import {
+	buildInteractiveStartArgv,
+	detectBwrapPath,
+	STANDALONE_OFFLINE_CTFRUN_RE,
+} from "./shared/bwrap.ts";
 
 const TMUX_SOCKET = "pi-shell";
 const DEFAULT_COLS = 120;
@@ -12,17 +19,18 @@ const MAX_WAIT_MS = 30_000;
 const MAX_SESSIONS = 12;
 
 const BLOCKED_CMD_PATTERNS = [
-	/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+\/(?:\s|$)/,
-	/\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+\/(?:\s|$)/,
-	/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:~|\$HOME)(?:\/|\s|$)/,
+	/\brm\s+-[a-zA-Z]*(?:r[a-zA-Z]*f|f[a-zA-Z]*r)[a-zA-Z]*\s+\/(?:\*|\.|\/|\s|$)/,
+	/\brm\s+-[a-zA-Z]*(?:r[a-zA-Z]*f|f[a-zA-Z]*r)[a-zA-Z]*\s+(?:~|\$HOME|\$\{HOME\})(?:\/\*|\/|\s|$)/,
+	/\brm\s+-[a-zA-Z]*(?:r[a-zA-Z]*f|f[a-zA-Z]*r)[a-zA-Z]*\s+\/tmp\/\.\./,
 	/\bmkfs(?:\.[a-z0-9]+)?\b/,
-	/\b(?:shutdown|reboot|poweroff)\b/,
+	/\b(?:shutdown|reboot|poweroff|halt)\b/,
 ];
 
 interface ManagedSession {
 	id: string;
 	command: string;
 	cwd: string;
+	sandbox: "workspace-write" | "workspace-write-net" | "host";
 	startedAt: number;
 }
 
@@ -285,9 +293,21 @@ const ToolParams = Type.Object({
 	),
 	cols: Type.Optional(Type.Number({ description: "Terminal width in columns (default: 120)." })),
 	rows: Type.Optional(Type.Number({ description: "Terminal height in rows (default: 36)." })),
+	unsandboxed: Type.Optional(
+		Type.Boolean({
+			description:
+				"Set true ONLY for action='start' when the interactive session genuinely needs host network, host sockets, or writing outside workspace+/tmp (e.g., ssh, remote REPL). Evaluated by Codex Guardian / user approval.",
+		}),
+	),
+	justification: Type.Optional(
+		Type.String({
+			description: "Short one-sentence reason why unsandboxed host execution is required (used with unsandboxed=true).",
+		}),
+	),
 });
 
 export default function tmuxShellExtension(pi: ExtensionAPI): void {
+	const bwrapPath = detectBwrapPath();
 	const sessions = new Map<string, ManagedSession>();
 
 	async function cleanupAll(): Promise<void> {
@@ -304,7 +324,7 @@ export default function tmuxShellExtension(pi: ExtensionAPI): void {
 		name: "interactive_shell",
 		label: "Interactive Shell",
 		description:
-			"Run and drive persistent interactive PTY sessions (gdb/pwndbg/ctfdbg, REPLs, SSH, interactive CLIs) inline without opening a fullscreen overlay. Sessions stay alive across tool calls until explicitly killed or Pi exits — never auto-backgrounded. Use action='start' to launch, 'send' to type input/keys, 'read' to inspect output, 'list' to see sessions, and 'kill' to clean up when finished.",
+			"Run and drive persistent interactive PTY sessions (gdb/pwndbg/ctfdbg, REPLs, SSH, interactive CLIs) inline without opening a fullscreen overlay. Sessions run inside the bubblewrap workspace-write offline kernel sandbox by default (except standalone offline ctfrun/ctfdbg which uses its own firejail sandbox); pass unsandboxed=true with a justification when host access/network is needed. Sessions stay alive across tool calls until explicitly killed or Pi exits — never auto-backgrounded.",
 		parameters: ToolParams,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const maxLines = params.lines ?? DEFAULT_LINES;
@@ -368,6 +388,84 @@ export default function tmuxShellExtension(pi: ExtensionAPI): void {
 				const cols = Math.max(40, Math.min(240, Math.round(params.cols ?? DEFAULT_COLS)));
 				const rows = Math.max(12, Math.min(100, Math.round(params.rows ?? DEFAULT_ROWS)));
 
+				let desiredSandbox: "workspace-write" | "workspace-write-net" | "host" = bwrapPath
+					? "workspace-write"
+					: "host";
+				if (!params.unsandboxed && STANDALONE_OFFLINE_CTFRUN_RE.test(cmd)) {
+					desiredSandbox = "host";
+				} else if (params.unsandboxed) {
+					const sessionId = ctx.sessionManager?.getSessionId?.();
+					const guardian = getGuardianService(sessionId);
+					let resolved = false;
+					if (guardian) {
+						const decision = await guardian.review(
+							{
+								source: "sandbox-explicit",
+								surface: "bash",
+								toolName: "interactive_shell",
+								command: cmd,
+								value: cmd,
+								justification: params.justification,
+								cwd,
+								sandboxMode: bwrapPath ? "workspace-write" : "off",
+							},
+							ctx,
+							signal,
+						);
+						if (decision.outcome === "allow-net") {
+							desiredSandbox = bwrapPath ? "workspace-write-net" : "host";
+							resolved = true;
+						} else if (decision.outcome === "allow") {
+							desiredSandbox = "host";
+							resolved = true;
+						} else if (decision.outcome === "deny") {
+							return {
+								content: [{ type: "text", text: formatGuardianDenialMessage(decision) }],
+								isError: true,
+							};
+						}
+					}
+					if (!resolved) {
+						if (!ctx.hasUI) {
+							return {
+								content: [
+									{
+										type: "text",
+										text: "Unsandboxed interactive_shell requires interactive approval (no UI available).",
+									},
+								],
+								isError: true,
+							};
+						}
+						const reason = params.justification?.trim() ? ` — ${params.justification.trim()}` : "";
+						const choice = await ctx.ui.select(
+							`Interactive shell escalation${reason}\n$ ${cmd.slice(0, 80)}`,
+							[
+								"Allow with network only (keep file sandbox)",
+								"Allow unsandboxed on host",
+								"Deny",
+							],
+							{ signal, blockedKind: "permission" },
+						);
+						if (!choice || choice === "Deny") {
+							return {
+								content: [{ type: "text", text: "User denied unsandboxed interactive_shell session." }],
+								isError: true,
+							};
+						}
+						desiredSandbox = choice.startsWith("Allow with network") && bwrapPath
+							? "workspace-write-net"
+							: "host";
+					}
+				}
+
+				const { argv: startArgv, effectiveSandbox } = buildInteractiveStartArgv(
+					cmd,
+					cwd,
+					desiredSandbox,
+					bwrapPath,
+				);
+
 				const startRes = await runTmux([
 					"new-session",
 					"-d",
@@ -379,10 +477,16 @@ export default function tmuxShellExtension(pi: ExtensionAPI): void {
 					String(cols),
 					"-y",
 					String(rows),
-					"/bin/bash",
-					"-c",
-					cmd,
-					";",
+					"--",
+					...startArgv,
+				]);
+				if (!startRes.ok) {
+					return {
+						content: [{ type: "text", text: `Failed to start session: ${startRes.stderr.trim()}` }],
+						isError: true,
+					};
+				}
+				await runTmux([
 					"set-option",
 					"-t",
 					id,
@@ -395,24 +499,18 @@ export default function tmuxShellExtension(pi: ExtensionAPI): void {
 					"history-limit",
 					"5000",
 				]);
-				if (!startRes.ok) {
-					return {
-						content: [{ type: "text", text: `Failed to start session: ${startRes.stderr.trim()}` }],
-						isError: true,
-					};
-				}
 
-				sessions.set(id, { id, command: cmd, cwd, startedAt: Date.now() });
+				sessions.set(id, { id, command: cmd, cwd, sandbox: effectiveSandbox, startedAt: Date.now() });
 
 				const waitMs = params.waitMs ?? (params.waitFor ? 8000 : 1200);
 				const { output, matched, state } = await waitForOutput(id, waitMs, params.waitFor, maxLines, signal);
 				const statusText = state.dead ? `exited (code ${state.exitStatus ?? "?"})` : "running";
-				const header = `[sessionId=${id} | status=${statusText}${params.waitFor ? ` | matched=${matched}` : ""}]`;
+				const header = `[sessionId=${id} | sandbox=${effectiveSandbox} | status=${statusText}${params.waitFor ? ` | matched=${matched}` : ""}]`;
 				const body = output || "(no output yet)";
 
 				return {
 					content: [{ type: "text", text: `${header}\n${body}` }],
-					details: { sessionId: id, status: statusText, exitStatus: state.exitStatus, matched },
+					details: { sessionId: id, sandbox: effectiveSandbox, status: statusText, exitStatus: state.exitStatus, matched },
 				};
 			}
 

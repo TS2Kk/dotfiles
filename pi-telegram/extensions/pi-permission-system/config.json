@@ -3,6 +3,12 @@
     "codex-guardian"
   ],
   "promptTimeoutMs": 15000,
+  "shellTools": {
+    "interactive_shell": {
+      "commandArgument": "command",
+      "workdirArgument": "cwd"
+    }
+  },
   "permission": {
     "*": "ask",
     "read": "allow",
@@ -14,6 +20,7 @@
     "memory_save": "allow",
     "write": "ask",
     "edit": "ask",
+    "interactive_shell": "deny",
     "path": {
       "*": "allow",
       "*.env": "deny",
@@ -29,16 +36,41 @@
       "~/.pi/agent/auth.json": "deny",
       "~/.pi/agent/telegram.json": "deny",
       "~/.pi/agent/web-search.json": "deny",
+      "~/.pi/agent/settings.json": "deny",
+      "~/.pi/agent/codex-guardian.json": "deny",
+      "~/.pi/agent/codex-guardian.policy.json": "deny",
+      "~/.pi/agent/extensions/pi-permission-system/config.json": "deny",
+      "~/.pi/agent/sessions/*": "deny",
+      "~/.pi/agent/logs/*": "deny",
+      "~/.pi/telegram/auth.json": "deny",
       "~/.pi/telegram/telegram.json": "deny",
+      "~/.pi/telegram/settings.json": "deny",
+      "~/.pi/telegram/codex-guardian.json": "deny",
+      "~/.pi/telegram/codex-guardian.policy.json": "deny",
+      "~/.pi/telegram/extensions/pi-permission-system/config.json": "deny",
+      "~/.pi/telegram/sessions/*": "deny",
+      "~/.pi/telegram/logs/*": "deny",
       "~/.omp/agent/*": "deny",
       "~/.hermes/*": "deny",
       "~/.config/gh/*": "deny",
       "~/.thunderbird/*": "deny",
+      "~/.config/thunderbird/*": "deny",
+      "~/.local/share/keyrings/*": "deny",
       "~/.aws/*": "deny",
       "~/.kube/*": "deny"
     },
     "external_directory": {
       "*": "ask"
+    },
+    "external_directory_write": {
+      "*": "ask",
+      "~/.pi/agent/AGENTS.md": "deny",
+      "~/.pi/agent/APPEND_SYSTEM.md": "deny",
+      "~/.pi/agent/skills/*": "deny",
+      "~/.pi/agent/extensions/*": "deny",
+      "~/.pi/agent/agents/*": "deny",
+      "~/.pi/telegram/AGENTS.md": "deny",
+      "~/.pi/telegram/extensions/*": "deny"
     },
     "bash": {
       "*": "ask",
@@ -53,6 +85,9 @@
       "git diff *": "allow",
       "rg *": "allow",
       "fd *": "allow",
+      "fd *-x*": "deny",
+      "fd *-X*": "deny",
+      "fd *--exec*": "deny",
       "sudo *": "deny",
       "rm -rf *": "deny",
       "dd *": "deny",

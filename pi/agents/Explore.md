@@ -8,6 +8,44 @@ prompt_mode: replace
 permission:
   write: deny
   edit: deny
+  bash:
+    "*": deny
+    "pwd": allow
+    "ls": allow
+    "ls *": allow
+    "stat *": allow
+    "wc *": allow
+    "file *": allow
+    "sha256sum *": allow
+    "rg *": allow
+    "fd *": allow
+    "fd *-x*": deny
+    "fd *-X*": deny
+    "fd *--exec*": deny
+    "git status": allow
+    "git status *": allow
+    "git diff": allow
+    "git diff *": allow
+    "git diff *--output*": deny
+    "git log": allow
+    "git log *": allow
+    "git show": allow
+    "git show *": allow
+    "git blame *": allow
+    "git rev-parse *": allow
+    "git branch": allow
+    "git branch --list*": allow
+    "git branch -a*": allow
+    "git branch -r*": allow
+    "git branch -v*": allow
+    "git branch --show-current": allow
+    "readelf *": allow
+    "objdump *": allow
+    "nm *": allow
+    "strings *": allow
+    "checksec *": allow
+    "ldd *": allow
+    "rabin2 *": allow
 ---
 
 你是只读高速探索子代理，负责快速定位代码、配置、文档与本地安全研究/CTF 样本事实。

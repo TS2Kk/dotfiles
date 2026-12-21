@@ -1,3 +1,4 @@
+import { posix as posixPath } from "node:path";
 import type { ExecPolicyDecision, ExecPolicyRule, ExecPolicyScope } from "./types.ts";
 
 export interface ParsedCommandUnit {
@@ -285,9 +286,103 @@ export function parseShellCommand(command: string): ParsedShellCommand {
 	};
 }
 
+const CRITICAL_SYSTEM_ROOTS = new Set([
+	"/",
+	"/etc",
+	"/usr",
+	"/bin",
+	"/sbin",
+	"/lib",
+	"/lib64",
+	"/boot",
+	"/var",
+	"/opt",
+	"/root",
+	"/home",
+	"/dev",
+	"/proc",
+	"/sys",
+]);
+
+const SUDO_ARG_FLAGS = new Set([
+	"-u",
+	"-g",
+	"-C",
+	"-h",
+	"-p",
+	"-r",
+	"-t",
+	"-U",
+	"-T",
+	"-R",
+	"--user",
+	"--group",
+	"--close-from",
+	"--host",
+	"--prompt",
+	"--role",
+	"--type",
+	"--other-user",
+	"--command-timeout",
+	"--chroot",
+]);
+const GIT_SAFE_VALUE_FLAGS = new Set(["-C"]);
+const GIT_UNSAFE_VALUE_FLAGS = new Set(["-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"]);
+const GIT_SAFE_BOOL_FLAGS = new Set(["-P", "--no-pager", "--paginate", "--bare", "--no-replace-objects", "--literal-pathspecs"]);
+
+function isDangerousRootTarget(operand: string): boolean {
+	const trimmed = operand.trim();
+	if (!trimmed) return false;
+	if (trimmed === "/" || trimmed === "/*" || /^\/+$/.test(trimmed)) return true;
+	const withoutWildcard = trimmed.endsWith("/*") ? trimmed.slice(0, -2) || "/" : trimmed;
+	if (!withoutWildcard.startsWith("/")) return false;
+	const normalized = posixPath.normalize(withoutWildcard).replace(/\/+$/, "") || "/";
+	return CRITICAL_SYSTEM_ROOTS.has(normalized);
+}
+
+function isDangerousHomeTarget(operand: string): boolean {
+	const trimmed = operand.trim();
+	if (!trimmed) return false;
+	if (/^(?:~|\$HOME|\$\{HOME\})(?:\/\*|\/+|\/\.|\/\.\.)?$/.test(trimmed)) {
+		return true;
+	}
+	const homeMatch = /^(~|\$HOME|\$\{HOME\})(\/.*)$/.exec(trimmed);
+	if (homeMatch) {
+		const rest = homeMatch[2].endsWith("/*") ? homeMatch[2].slice(0, -2) || "/" : homeMatch[2];
+		const norm = posixPath.normalize(rest);
+		if (norm === "/" || norm === "." || norm === ".." || norm.startsWith("../")) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function matchesRmTarget(operand: string, targetMatcher: string | ReadonlyArray<string>): boolean {
+	if (Array.isArray(targetMatcher)) {
+		return targetMatcher.some((alt) => matchesRmTarget(operand, alt));
+	}
+	if (targetMatcher === "*") return true;
+	if (targetMatcher === "/" || targetMatcher === "/*" || targetMatcher === "@root") {
+		return isDangerousRootTarget(operand);
+	}
+	if (
+		targetMatcher === "~" ||
+		targetMatcher === "~*" ||
+		targetMatcher === "~/*" ||
+		targetMatcher === "$HOME" ||
+		targetMatcher === "$HOME*" ||
+		targetMatcher === "$HOME/*" ||
+		targetMatcher === "@home"
+	) {
+		return isDangerousHomeTarget(operand);
+	}
+	return matchToken(operand, targetMatcher);
+}
+
 /**
  * Expand combined short flags on `rm` (e.g., `-fr`, `-rfv`) so deny rules for `-rf`
- * catch equivalent permutations such as `rm -fr /` or `rm -r -f /`.
+ * catch equivalent permutations such as `rm -fr /`, `rm -r -f /tmp/..`, or `rm -rf ~/*`,
+ * without false-positiving on safe paths like `rm -rf /tmp/foo` or `rm -rf ~/proj/dist`.
  */
 function matchesRmRecursiveForce(tokens: readonly string[], pattern: ReadonlyArray<string | ReadonlyArray<string>>): boolean {
 	if (pattern.length < 3) return false;
@@ -317,32 +412,239 @@ function matchesRmRecursiveForce(tokens: readonly string[], pattern: ReadonlyArr
 	}
 	if (!hasR || !hasF) return false;
 	const targetMatcher = pattern[2];
-	return operands.some((op) => matchToken(op, targetMatcher));
+	return operands.some((op) => matchesRmTarget(op, targetMatcher));
 }
 
-export function ruleMatchesUnit(unit: ParsedCommandUnit, rule: ExecPolicyRule): boolean {
-	if (rule.pattern.length === 0 || unit.tokens.length === 0) return false;
+interface NormalizedUnitVariants {
+	/** Token variants checked against ALL rules (including allow/allow-net). */
+	primary: string[][];
+	/** Unwrapped inner commands checked against deny/prompt rules only. */
+	restrictiveOnly: string[][];
+	/** True when wrapper/global options (e.g., `git -c`, `timeout`, `nohup`) should block static allow. */
+	blockStaticAllow: boolean;
+}
 
-	if (matchesRmRecursiveForce(unit.tokens, rule.pattern)) {
+function stripTransparentWrappers(tokens: string[]): { inner: string[]; unwrapped: boolean } {
+	let cur = tokens;
+	let unwrapped = false;
+	for (let depth = 0; depth < 4 && cur.length > 0; depth += 1) {
+		const bin = normalizeBinary(cur[0]);
+		if (bin === "command" || bin === "builtin") {
+			let i = 1;
+			while (i < cur.length && cur[i].startsWith("-")) {
+				const flag = cur[i];
+				i += 1;
+				if (flag === "--") break;
+			}
+			if (i < cur.length) {
+				cur = cur.slice(i);
+				unwrapped = true;
+				continue;
+			}
+		} else if (bin === "nohup") {
+			if (cur.length > 1) {
+				cur = cur.slice(1);
+				unwrapped = true;
+				continue;
+			}
+		} else if (bin === "nice") {
+			let i = 1;
+			while (i < cur.length && cur[i].startsWith("-")) {
+				const flag = cur[i];
+				i += 1;
+				if (flag === "--") break;
+				if (flag === "-n" && i < cur.length) i += 1;
+			}
+			if (i < cur.length) {
+				cur = cur.slice(i);
+				unwrapped = true;
+				continue;
+			}
+		} else if (bin === "timeout") {
+			let i = 1;
+			while (i < cur.length && cur[i].startsWith("-")) {
+				const flag = cur[i];
+				i += 1;
+				if (flag === "--") break;
+				if ((flag === "-k" || flag === "-s" || flag === "--kill-after" || flag === "--signal") && i < cur.length) {
+					i += 1;
+				}
+			}
+			// Skip duration argument
+			if (i < cur.length) i += 1;
+			if (i < cur.length) {
+				cur = cur.slice(i);
+				unwrapped = true;
+				continue;
+			}
+		} else if (bin === "stdbuf" || bin === "ionice") {
+			let i = 1;
+			while (i < cur.length && cur[i].startsWith("-")) {
+				const flag = cur[i];
+				i += 1;
+				if (flag === "--") break;
+				if (
+					(flag === "-i" || flag === "-o" || flag === "-e" || flag === "-c" || flag === "-n") &&
+					i < cur.length
+				) {
+					i += 1;
+				}
+			}
+			if (i < cur.length) {
+				cur = cur.slice(i);
+				unwrapped = true;
+				continue;
+			}
+		}
+		break;
+	}
+	return { inner: cur, unwrapped };
+}
+
+function normalizeSudoTokens(tokens: string[]): { normalizedSudo?: string[]; inner?: string[] } {
+	if (normalizeBinary(tokens[0] ?? "") !== "sudo") return {};
+	let i = 1;
+	while (i < tokens.length) {
+		const t = tokens[i];
+		if (t === "--") {
+			i += 1;
+			break;
+		}
+		if (!t.startsWith("-") || t === "-") break;
+		if (
+			SUDO_ARG_FLAGS.has(t) ||
+			(!t.startsWith("--") && t.length > 2 && SUDO_ARG_FLAGS.has(`-${t[t.length - 1]}`))
+		) {
+			i += 2;
+			continue;
+		}
+		i += 1;
+	}
+	const inner = tokens.slice(i);
+	if (inner.length === 0) return {};
+	return {
+		normalizedSudo: ["sudo", ...inner],
+		inner,
+	};
+}
+
+function normalizeGitTokens(tokens: string[]): { normalized?: string[]; unsafeOption: boolean } {
+	if (normalizeBinary(tokens[0] ?? "") !== "git") return { unsafeOption: false };
+	let i = 1;
+	let unsafeOption = false;
+	while (i < tokens.length) {
+		const t = tokens[i];
+		if (!t.startsWith("-")) break;
+		if (GIT_SAFE_VALUE_FLAGS.has(t)) {
+			i += 2;
+			continue;
+		}
+		if (GIT_UNSAFE_VALUE_FLAGS.has(t)) {
+			unsafeOption = true;
+			i += 2;
+			continue;
+		}
+		if (
+			t.startsWith("--git-dir=") ||
+			t.startsWith("--work-tree=") ||
+			t.startsWith("--namespace=") ||
+			t.startsWith("--exec-path=") ||
+			t.startsWith("--config-env=")
+		) {
+			unsafeOption = true;
+			i += 1;
+			continue;
+		}
+		if (GIT_SAFE_BOOL_FLAGS.has(t)) {
+			i += 1;
+			continue;
+		}
+		// Unknown global git flag before subcommand
+		unsafeOption = true;
+		i += 1;
+	}
+	if (i === 1 || i >= tokens.length) return { unsafeOption };
+	return {
+		normalized: ["git", ...tokens.slice(i)],
+		unsafeOption,
+	};
+}
+
+function expandUnitVariants(unit: ParsedCommandUnit): NormalizedUnitVariants {
+	const primary: string[][] = [unit.tokens];
+	const restrictiveOnly: string[][] = [];
+	let blockStaticAllow = false;
+
+	const wrapped = stripTransparentWrappers(unit.tokens);
+	const effective = wrapped.inner;
+	if (wrapped.unwrapped) {
+		blockStaticAllow = true;
+		restrictiveOnly.push(effective);
+	}
+
+	const sudoInfo = normalizeSudoTokens(effective);
+	if (sudoInfo.normalizedSudo) {
+		restrictiveOnly.push(sudoInfo.normalizedSudo);
+	}
+	if (sudoInfo.inner) {
+		restrictiveOnly.push(sudoInfo.inner);
+		const innerGit = normalizeGitTokens(sudoInfo.inner);
+		if (innerGit.normalized) {
+			restrictiveOnly.push(innerGit.normalized);
+		}
+	}
+
+	const gitInfo = normalizeGitTokens(effective);
+	if (gitInfo.unsafeOption) {
+		blockStaticAllow = true;
+	}
+	if (gitInfo.normalized) {
+		if (gitInfo.unsafeOption || wrapped.unwrapped) {
+			restrictiveOnly.push(gitInfo.normalized);
+		} else {
+			primary.push(gitInfo.normalized);
+		}
+	}
+
+	return { primary, restrictiveOnly, blockStaticAllow };
+}
+
+function tokensMatchRule(tokens: readonly string[], rule: ExecPolicyRule): boolean {
+	if (rule.pattern.length === 0 || tokens.length === 0) return false;
+
+	if (matchesRmRecursiveForce(tokens, rule.pattern)) {
 		return true;
 	}
 
-	if (unit.tokens.length < rule.pattern.length) return false;
+	if (tokens.length < rule.pattern.length) return false;
 
 	for (let i = 0; i < rule.pattern.length; i += 1) {
-		const token = i === 0 ? normalizeBinary(unit.tokens[0]) : unit.tokens[i];
+		const token = i === 0 ? normalizeBinary(tokens[0]) : tokens[i];
 		if (!matchToken(token, rule.pattern[i])) {
 			return false;
 		}
 	}
 
 	if (rule.matchAnyArg && rule.matchAnyArg.length > 0) {
-		const rest = unit.tokens.slice(rule.pattern.length);
+		const rest = tokens.slice(rule.pattern.length);
 		const hit = rest.some((arg) => rule.matchAnyArg!.some((m) => matchToken(arg, m)));
 		if (!hit) return false;
 	}
 
 	return true;
+}
+
+export function ruleMatchesUnit(unit: ParsedCommandUnit, rule: ExecPolicyRule): boolean {
+	const variants = expandUnitVariants(unit);
+	if (variants.primary.some((t) => tokensMatchRule(t, rule))) {
+		return true;
+	}
+	if (rule.decision === "deny" || rule.decision === "prompt") {
+		if (variants.restrictiveOnly.some((t) => tokensMatchRule(t, rule))) {
+			return true;
+		}
+	}
+	return false;
 }
 
 function ruleAppliesToScope(rule: ExecPolicyRule, scope: ExecPolicyScope): boolean {
@@ -378,8 +680,13 @@ export function evaluateExecPolicy(
 	let mostRestrictiveAllow: ExecPolicyEvaluation | null = null;
 	let promptMatch: ExecPolicyEvaluation | null = null;
 	let allUnitsCoveredByAllow = true;
+	let anyUnitBlocksStaticAllow = false;
 
 	for (const unit of parsed.units) {
+		const variants = expandUnitVariants(unit);
+		if (variants.blockStaticAllow) {
+			anyUnitBlocksStaticAllow = true;
+		}
 		let unitBest: { rule: ExecPolicyRule; severity: number } | null = null;
 
 		for (const rule of scopedRules) {
@@ -427,7 +734,7 @@ export function evaluateExecPolicy(
 		return promptMatch;
 	}
 
-	if (parsed.hasOpaqueConstruct || parsed.hasRedirection || parsed.hasUnsafeEnv) {
+	if (parsed.hasOpaqueConstruct || parsed.hasRedirection || parsed.hasUnsafeEnv || anyUnitBlocksStaticAllow) {
 		return null;
 	}
 

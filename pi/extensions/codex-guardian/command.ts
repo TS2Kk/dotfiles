@@ -1,5 +1,5 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { getGlobalGuardianConfigPath, saveGlobalGuardianPatch } from "./config.ts";
+import { getGlobalGuardianConfigPath, getGlobalGuardianPolicyPath, saveGlobalGuardianPatch } from "./config.ts";
 import { evaluateExecPolicy, formatPattern } from "./execpolicy.ts";
 import type { GuardianEngine } from "./engine.ts";
 import type { ReviewerMode } from "./types.ts";
@@ -37,6 +37,7 @@ function formatStatusReport(engine: GuardianEngine, ctx: ExtensionCommandContext
 			`  last: [${last.outcome} · ${last.riskLevel}/${last.riskScore} · ${last.decisionSource}] ${last.value}`,
 		);
 	}
+	lines.push(`  policy: ${getGlobalGuardianPolicyPath(agentDir)}`);
 	lines.push(`  config: ${getGlobalGuardianConfigPath(agentDir)}`);
 	return lines.join("\n");
 }

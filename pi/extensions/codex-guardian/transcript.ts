@@ -11,7 +11,8 @@ export const MAX_MESSAGE_CHARS = 3000;
 export const MAX_TOTAL_CHARS = 12000;
 
 const CUT_MARKER = "\n[...]\n";
-const SKILL_BLOCK_RE = /^<skill\b[^>]*\bname="([^"]+)"[^>]*>[\s\S]*?<\/skill>\s*([\s\S]*)$/;
+const SKILL_BLOCK_NAMED_RE = /<skill\b[^>]*\bname="([^"]+)"[^>]*>[\s\S]*?<\/skill>/g;
+const SKILL_BLOCK_ANON_RE = /<skill\b[^>]*>[\s\S]*?<\/skill>/g;
 
 export interface TrustedTranscript {
 	available: boolean;
@@ -33,11 +34,11 @@ interface SessionManagerLike {
 }
 
 function stripSkillBody(text: string): string {
-	const match = SKILL_BLOCK_RE.exec(text.trim());
-	if (!match) return text;
-	const skillName = match[1]?.trim() || "unknown";
-	const trailing = match[2]?.trim() || "";
-	return trailing ? `[skill ${skillName}] ${trailing}` : `[skill ${skillName}]`;
+	if (!text.includes("<skill")) return text;
+	const replaced = text
+		.replace(SKILL_BLOCK_NAMED_RE, (_m, name: string) => `[skill ${name.trim() || "unknown"}]`)
+		.replace(SKILL_BLOCK_ANON_RE, "[skill unknown]");
+	return replaced.replace(/[ \t]{2,}/g, " ").trim();
 }
 
 function extractUserText(entry: SessionEntryLike): string | null {
