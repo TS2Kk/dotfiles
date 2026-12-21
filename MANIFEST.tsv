@@ -11,6 +11,7 @@ gemini-desktop/gemini-desktop-flags.conf	~/.config/gemini-desktop-flags.conf	use
 alacritty/alacritty.toml	~/.config/alacritty/alacritty.toml	user	终端主配置
 alacritty/themes/noctalia.toml	~/.config/alacritty/themes/noctalia.toml	user	Noctalia 生成的 Alacritty 配色，缺失时初始化	state
 kitty/kitty.conf	~/.config/kitty/kitty.conf	user	默认终端：字体、透明度、模糊、关闭退出确认与提示音、tmux CSI u 透传与鼠标开链接
+kitty/smart_paste.py	~/.config/kitty/smart_paste.py	user	Kitty 智能粘贴 kitten：在 Pi 内剪贴板含图片或本地图片文件时透传粘贴，其余场景保持原生文本粘贴
 kitty/themes/noctalia.conf	~/.config/kitty/themes/noctalia.conf	user	Noctalia 生成的 Kitty 配色，缺失时初始化	state
 fontconfig/fonts.conf	~/.config/fontconfig/fonts.conf	user	字体渲染
 gtk-3.0/settings.ini	~/.config/gtk-3.0/settings.ini	user	GTK3 暗色、图标、光标与字体
@@ -61,7 +62,7 @@ pi/extensions/notify-alacritty-fallback.ts	~/.pi/agent/extensions/notify-alacrit
 pi/extensions/tmux-kitty-images.ts	~/.pi/agent/extensions/tmux-kitty-images.ts	user	Pi Agent Kitty 图形协议 tmux DCS 透传与用户粘贴/引用图片内联预览扩展
 pi/extensions/rich-tool-render.ts	~/.pi/agent/extensions/rich-tool-render.ts	user	Pi Agent 增强型 Bash 工具卡片渲染扩展（Shell 语法高亮与结构化输出着色）
 pi/extensions/codex-sandbox.ts	~/.pi/agent/extensions/codex-sandbox.ts	user	Pi Agent Codex 风格 bubblewrap 内核沙箱扩展（默认 workspace-write + 断网 + 密钥隐身 + 按需提权）
-pi/extensions/turn-metrics.ts	~/.pi/agent/extensions/turn-metrics.ts	user	Pi Agent 当轮工作时长与实时 tok/s 指标发布扩展（对接 powerline customItems）
+pi/extensions/turn-metrics.ts	~/.pi/agent/extensions/turn-metrics.ts	user	Pi Agent 当轮工作时长、实时 tok/s、思考档位与上条提示词底栏片段发布扩展（对接 powerline customItems）
 pi/extensions/hermes-header.ts	~/.pi/agent/extensions/hermes-header.ts	user	Pi Agent Hermes 风格双栏启动状态卡片（quietStartup: header）
 pi/extensions/boxed-editor.ts	~/.pi/agent/extensions/boxed-editor.ts	user	Pi Agent 全圆角边框输入框（与顶部状态卡/工具卡风格统一）
 pi/extensions/tmux-shell.ts	~/.pi/agent/extensions/tmux-shell.ts	user	Pi Agent 无浮窗内联交互终端扩展（基于私有 tmux socket，支持 start/send/read/list/kill 与退出清理）
@@ -85,6 +86,7 @@ pi/prompts/rev.md	~/.pi/agent/prompts/rev.md	user	Pi Agent /rev 斜杠模板（�
 pi/prompts/handoff.md	~/.pi/agent/prompts/handoff.md	user	Pi Agent /handoff 斜杠模板（一键输出跨阶段精简交接摘要）
 pi/prompts/review.md	~/.pi/agent/prompts/review.md	user	Pi Agent /review 斜杠模板（一键委派 reviewer 子代理做对抗审查）
 pi/mcp-adapter.json	~/.pi/agent/mcp-adapter.json	user	Pi Agent 按需轻量 MCP 适配器配置（默认懒加载与 10 分钟空闲回收）	state
+rpiv-todo/config.json	~/.config/rpiv-todo/config.json	user	Pi rpiv-todo 配置：关闭输入框上方大卡片与默认快捷键，由 nvim-sidebar / 底栏 / Ctrl+Shift+T 浮窗承接
 pi-telegram/AGENTS.md	~/.pi/telegram/AGENTS.md	user	Pi Telegram 独立远程入口工作纪律
 pi-telegram/settings.json	~/.pi/telegram/settings.json	user	Pi Telegram 独立远程入口配置种子（与全局 Pi 隔离）	state
 pi-telegram/extensions/pi-permission-system/config.json	~/.pi/telegram/extensions/pi-permission-system/config.json	user	Pi Telegram 远程入口保守权限策略与敏感路径黑名单

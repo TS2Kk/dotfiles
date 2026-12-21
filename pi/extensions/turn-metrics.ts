@@ -1,14 +1,69 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth } from "@earendil-works/pi-tui";
 
 interface StatusUi {
   setStatus?(key: string, text: string | undefined): void;
   theme?: Theme;
 }
 
+interface SessionManagerLike {
+  getBranch?(): Array<Record<string, unknown>>;
+}
+
 interface EventContext {
   mode?: string;
   hasUI?: boolean;
   ui?: StatusUi;
+  sessionManager?: SessionManagerLike;
+}
+
+interface BeforeAgentStartEvent {
+  messageType?: string;
+  prompt?: unknown;
+}
+
+function extractTextFromContent(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const block of content) {
+    if (
+      block &&
+      typeof block === "object" &&
+      (block as Record<string, unknown>).type === "text" &&
+      typeof (block as Record<string, unknown>).text === "string"
+    ) {
+      parts.push((block as Record<string, unknown>).text as string);
+    }
+  }
+  return parts.join("\n").trim();
+}
+
+function extractLatestBranchPrompt(ctx: EventContext | undefined): string {
+  try {
+    const branch = ctx?.sessionManager?.getBranch?.() ?? [];
+    for (let i = branch.length - 1; i >= 0; i--) {
+      const entry = branch[i];
+      if (entry?.type !== "message") continue;
+      const msg = entry.message as Record<string, unknown> | undefined;
+      if (msg?.role !== "user") continue;
+      const text = extractTextFromContent(msg.content);
+      if (text) return text;
+    }
+  } catch {
+    // ignore
+  }
+  return "";
+}
+
+function formatFooterLastPrompt(prompt: string): string | undefined {
+  const compact = prompt.replace(/\s+/g, " ").trim();
+  if (!compact) return undefined;
+  const cols = process.stdout.columns || 120;
+  if (cols < 80) return undefined;
+  const maxTextCols = cols >= 120 ? 28 : cols >= 96 ? 18 : 12;
+  const truncated = truncateToWidth(compact, maxTextCols, "…").replace(/\x1b\[[0-9;]*m/g, "");
+  return `↳ ${truncated}`;
 }
 
 interface UsageLike {
@@ -79,10 +134,21 @@ export default function turnMetrics(pi: ExtensionAPI) {
   let timer: NodeJS.Timeout | number | null = null;
   let thinkingTimer: NodeJS.Timeout | number | null = null;
   let lastThinkingLevel: string | null = null;
+  let lastPromptText = "";
   let activeCtx: EventContext | undefined;
 
   const isTui = (ctx: EventContext | undefined): ctx is EventContext =>
     ctx?.mode === "tui" && Boolean(ctx.hasUI);
+
+  const publishLastPrompt = (ctx: EventContext | undefined) => {
+    if (!isTui(ctx)) return;
+    ctx.ui?.setStatus?.("last-prompt", formatFooterLastPrompt(lastPromptText));
+  };
+
+  const onResize = () => {
+    publishLastPrompt(activeCtx);
+  };
+  process.stdout.on("resize", onResize);
 
   const clearTimer = () => {
     if (timer !== null) {
@@ -135,20 +201,37 @@ export default function turnMetrics(pi: ExtensionAPI) {
     runStartMs = null;
     msgStartMs = null;
     lastTokPerSec = null;
+    lastPromptText = extractLatestBranchPrompt(ctx);
     if (isTui(ctx)) {
       ctx.ui?.setStatus?.("turn-metrics", undefined);
+      publishLastPrompt(ctx);
       startThinkingWatcher(ctx);
     }
   });
 
   pi.on("session_switch", (_event: unknown, ctx: EventContext) => {
+    lastPromptText = extractLatestBranchPrompt(ctx);
     if (isTui(ctx)) {
+      publishLastPrompt(ctx);
       startThinkingWatcher(ctx);
     } else {
       clearTimer();
       clearThinkingTimer();
       activeCtx = undefined;
       lastThinkingLevel = null;
+    }
+  });
+
+  pi.on("session_tree", (_event: unknown, ctx: EventContext) => {
+    lastPromptText = extractLatestBranchPrompt(ctx);
+    publishLastPrompt(ctx);
+  });
+
+  pi.on("before_agent_start", (event: BeforeAgentStartEvent, ctx: EventContext) => {
+    if (event?.messageType === "custom") return;
+    if (typeof event?.prompt === "string" && event.prompt.trim()) {
+      lastPromptText = event.prompt;
+      publishLastPrompt(ctx);
     }
   });
 
@@ -162,8 +245,10 @@ export default function turnMetrics(pi: ExtensionAPI) {
   pi.on("session_shutdown", () => {
     clearTimer();
     clearThinkingTimer();
+    process.stdout.off("resize", onResize);
     activeCtx = undefined;
     lastThinkingLevel = null;
+    lastPromptText = "";
   });
 
   pi.on("agent_start", (_event: unknown, ctx: EventContext) => {

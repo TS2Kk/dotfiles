@@ -126,12 +126,23 @@ interface QuotaProviderSummary {
 	detailText?: string;
 }
 
+interface TodoTask {
+	id: number;
+	subject: string;
+	description?: string;
+	activeForm?: string;
+	status: "pending" | "in_progress" | "completed" | "deleted";
+	blockedBy?: number[];
+}
+
 type RowAction =
 	| { kind: "header-click" }
 	| { kind: "tab-bar" }
 	| { kind: "toggle-dir"; relPath: string }
 	| { kind: "pick-file"; relPath: string }
 	| { kind: "open-sessions" }
+	| { kind: "toggle-todos-card" }
+	| { kind: "open-todos-modal" }
 	| { kind: "toggle-quota-provider"; providerId: string }
 	| { kind: "refresh-quota" };
 
@@ -922,6 +933,11 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 	let extraQuotas: QuotaProviderSummary[] = [];
 	let quotaInitialized = false;
 
+	// Todo state (synced from rpiv-todo branch entries & tool results)
+	let todoTasks: TodoTask[] = [];
+	let todoCardCollapsed = false;
+	let todoModalOpen = false;
+
 	let gitTimer: ReturnType<typeof setInterval> | undefined;
 	let quotaTimer: ReturnType<typeof setInterval> | undefined;
 	let refreshDebounce: ReturnType<typeof setTimeout> | undefined;
@@ -1096,10 +1112,294 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			requestRender();
 			return;
 		}
+		if (action.kind === "toggle-todos-card") {
+			todoCardCollapsed = !todoCardCollapsed;
+			requestRender();
+			return;
+		}
+		if (action.kind === "open-todos-modal") {
+			if (activeCtx) void openTodosModal(activeCtx);
+			return;
+		}
 		if (action.kind === "refresh-quota") {
 			void refreshAllQuotas();
 			activeCtx?.ui.notify("Quota refreshed (/usage for full breakdown)", "info");
 		}
+	}
+
+	function parseTodoTasksSnapshot(raw: unknown): TodoTask[] | null {
+		if (!raw || typeof raw !== "object") return null;
+		const tasks = (raw as { tasks?: unknown }).tasks;
+		if (!Array.isArray(tasks)) return null;
+		const valid: TodoTask[] = [];
+		for (const item of tasks) {
+			if (!item || typeof item !== "object") continue;
+			const t = item as Record<string, unknown>;
+			if (
+				typeof t.id !== "number" ||
+				typeof t.subject !== "string" ||
+				(t.status !== "pending" && t.status !== "in_progress" && t.status !== "completed" && t.status !== "deleted")
+			) {
+				continue;
+			}
+			valid.push({
+				id: t.id,
+				subject: t.subject,
+				description: typeof t.description === "string" ? t.description : undefined,
+				activeForm: typeof t.activeForm === "string" ? t.activeForm : undefined,
+				status: t.status,
+				blockedBy: Array.isArray(t.blockedBy)
+					? t.blockedBy.filter((x): x is number => typeof x === "number")
+					: undefined,
+			});
+		}
+		return valid;
+	}
+
+	function readBranchTodos(ctx: ExtensionContext | undefined): TodoTask[] {
+		if (!ctx) return [];
+		try {
+			const sm = ctx.sessionManager as { getBranch?: () => Iterable<unknown> };
+			const branch = sm.getBranch?.();
+			if (!branch) return [];
+			let fromEntries: TodoTask[] | undefined;
+			let fromToolResults: TodoTask[] | undefined;
+			for (const entry of branch) {
+				const e = entry as {
+					type?: string;
+					customType?: string;
+					data?: unknown;
+					message?: { role?: string; toolName?: string; details?: unknown };
+				};
+				if (e.type === "custom" && e.customType === "rpiv-todo-state") {
+					const parsed = parseTodoTasksSnapshot(e.data);
+					if (parsed) fromEntries = parsed;
+					continue;
+				}
+				if (e.type === "message" && e.message?.role === "toolResult" && e.message.toolName === "todo") {
+					const parsed = parseTodoTasksSnapshot(e.message.details);
+					if (parsed) fromToolResults = parsed;
+				}
+			}
+			const latest = fromEntries ?? fromToolResults ?? [];
+			return latest.filter((t) => t.status !== "deleted");
+		} catch {
+			return [];
+		}
+	}
+
+	function publishTodoFooterStatus(ctx: ExtensionContext | undefined): void {
+		if (!ctx || ctx.mode !== "tui") return;
+		if (todoTasks.length === 0) {
+			ctx.ui.setStatus("todo-progress", undefined);
+			return;
+		}
+		const total = todoTasks.length;
+		const completed = todoTasks.filter((t) => t.status === "completed").length;
+		const inProgress = todoTasks.filter((t) => t.status === "in_progress").length;
+		const theme = ctx.ui.theme ?? activeTheme;
+		let label: string;
+		if (inProgress > 0) {
+			label = theme ? theme.fg("accent", `◐ ${completed}/${total}`) : `◐ ${completed}/${total}`;
+		} else if (completed === total) {
+			label = theme ? theme.fg("success", `☑ ${completed}/${total}`) : `☑ ${completed}/${total}`;
+		} else {
+			label = theme ? theme.fg("muted", `○ ${completed}/${total}`) : `○ ${completed}/${total}`;
+		}
+		ctx.ui.setStatus("todo-progress", label);
+	}
+
+	function refreshTodos(ctx: ExtensionContext | undefined, overrideDetails?: unknown): void {
+		if (!ctx || ctx.mode !== "tui") return;
+		const fromOverride = overrideDetails !== undefined ? parseTodoTasksSnapshot(overrideDetails) : null;
+		todoTasks = fromOverride
+			? fromOverride.filter((t) => t.status !== "deleted")
+			: readBranchTodos(ctx);
+		publishTodoFooterStatus(ctx);
+		requestRender();
+	}
+
+	async function openTodosModal(ctx: ExtensionContext): Promise<void> {
+		if (ctx.mode !== "tui" || todoModalOpen) return;
+		refreshTodos(ctx);
+		todoModalOpen = true;
+		try {
+			await ctx.ui.custom<void>(
+				(tui, theme, _kb, done) => {
+					let scrollOffset = 0;
+
+					const buildModalLines = (innerWidth: number): string[] => {
+						const lines: string[] = [];
+						if (todoTasks.length === 0) {
+							lines.push(theme.fg("dim", " No todos on this session branch."));
+							return lines;
+						}
+						const inProgress = todoTasks.filter((t) => t.status === "in_progress");
+						const pending = todoTasks.filter((t) => t.status === "pending");
+						const completed = todoTasks.filter((t) => t.status === "completed");
+
+						const pushGroup = (title: string, items: TodoTask[], glyph: string, role: "accent" | "text" | "success") => {
+							if (items.length === 0) return;
+							if (lines.length > 0) lines.push("");
+							lines.push(theme.fg("muted", ` ${title} (${items.length})`));
+							for (const task of items) {
+								const text = task.status === "in_progress" && task.activeForm ? task.activeForm : task.subject;
+								const idTag = theme.fg("dim", `#${task.id}`);
+								const badge = theme.fg(role, glyph);
+								const label = task.status === "completed" ? theme.fg("dim", text) : theme.fg("text", text);
+								lines.push(truncateToWidth(` ${badge} ${idTag} ${label}`, innerWidth, "…"));
+								if (task.description && task.status !== "completed") {
+									const desc = task.description.replace(/\s+/g, " ").trim();
+									if (desc) {
+										lines.push(truncateToWidth(`     ${theme.fg("dim", desc)}`, innerWidth, "…"));
+									}
+								}
+							}
+						};
+
+						pushGroup("In Progress", inProgress, "◐", "accent");
+						pushGroup("Pending", pending, "○", "text");
+						pushGroup("Completed", completed, "✓", "success");
+						return lines;
+					};
+
+					return {
+						render(width: number): string[] {
+							const boxW = Math.max(24, Math.min(width, 76));
+							const innerW = Math.max(12, boxW - 2);
+							const b = (s: string) => theme.fg("border", s);
+							const completed = todoTasks.filter((t) => t.status === "completed").length;
+							const title = ` Todos (${completed}/${todoTasks.length}) `;
+							const topFill = Math.max(0, boxW - 3 - visibleWidth(title));
+
+							const body = buildModalLines(innerW);
+							const maxRows = Math.max(6, Math.min(18, (tui.terminal.rows || 24) - 8));
+							const maxScroll = Math.max(0, body.length - maxRows);
+							scrollOffset = clamp(scrollOffset, 0, maxScroll);
+							const visible = body.slice(scrollOffset, scrollOffset + maxRows);
+
+							const out: string[] = [];
+							out.push(b("╭─") + theme.bold(theme.fg("accent", title)) + b("─".repeat(topFill) + "╮"));
+							for (const line of visible) {
+								out.push(b("│") + padLine(line, innerW) + b("│"));
+							}
+							const scrollHint = maxScroll > 0 ? ` ↑↓/jk scroll (${scrollOffset + 1}-${Math.min(body.length, scrollOffset + maxRows)}/${body.length}) ·` : "";
+							const footer = theme.fg("dim", `${scrollHint} esc / q / ctrl+shift+t close`);
+							out.push(b(`├${"─".repeat(innerW)}┤`));
+							out.push(b("│") + padLine(footer, innerW) + b("│"));
+							out.push(b(`╰${"─".repeat(innerW)}╯`));
+							return out;
+						},
+						invalidate() {},
+						handleInput(data: string) {
+							if (
+								matchesKey(data, "escape") ||
+								matchesKey(data, "enter") ||
+								matchesKey(data, "ctrl+shift+t") ||
+								data === "q" ||
+								data === "Q"
+							) {
+								done(undefined);
+								return;
+							}
+							if (matchesKey(data, "down") || data === "j") {
+								scrollOffset++;
+								tui.requestRender();
+								return;
+							}
+							if (matchesKey(data, "up") || data === "k") {
+								scrollOffset = Math.max(0, scrollOffset - 1);
+								tui.requestRender();
+								return;
+							}
+						},
+					};
+				},
+				{
+					overlay: true,
+					overlayOptions: () => ({
+						verticalAlign: "center",
+						horizontalAlign: "center",
+					}),
+				},
+			);
+		} finally {
+			todoModalOpen = false;
+		}
+	}
+
+	function buildTodoRows(width: number): Array<{ text: string; action?: RowAction }> {
+		const theme = activeTheme;
+		if (!theme || width < 14 || todoTasks.length === 0) return [];
+
+		const out: Array<{ text: string; action?: RowAction }> = [];
+		const b = (s: string) => theme.fg("border", s);
+		const boxW = Math.max(10, width - 2);
+		const innerW = Math.max(4, boxW - 4);
+		const boxRow = (content: string, action?: RowAction) => ({
+			text: " " + b("│ ") + padLine(content, innerW) + b(" │") + " ",
+			action,
+		});
+
+		const total = todoTasks.length;
+		const completedCount = todoTasks.filter((t) => t.status === "completed").length;
+		const activeCount = todoTasks.filter((t) => t.status === "in_progress").length;
+
+		const icon = activeCount > 0 ? "●" : completedCount === total ? "✓" : "○";
+		const iconRole = activeCount > 0 ? "accent" : completedCount === total ? "success" : "muted";
+		const chevron = todoCardCollapsed ? "▸" : "▾";
+		const titlePlain = ` ${chevron} ${icon} Todos ${completedCount}/${total} `;
+		const fillLen = Math.max(0, boxW - 3 - visibleWidth(titlePlain));
+		const titleStyled = ` ${theme.fg("dim", chevron)} ${theme.fg(iconRole, icon)} ${theme.bold(theme.fg("muted", `Todos ${completedCount}/${total}`))} `;
+		out.push({
+			text: " " + b("╭─") + titleStyled + b("─".repeat(fillLen) + "╮") + " ",
+			action: { kind: "toggle-todos-card" },
+		});
+
+		if (todoCardCollapsed) {
+			out.push({ text: " " + b(`╰${"─".repeat(Math.max(0, boxW - 2))}╯`) + " " });
+			return out;
+		}
+
+		// Order: in_progress -> pending -> completed (most recent)
+		const ordered = [
+			...todoTasks.filter((t) => t.status === "in_progress"),
+			...todoTasks.filter((t) => t.status === "pending"),
+			...todoTasks.filter((t) => t.status === "completed"),
+		];
+		const maxVisible = 6;
+		const shown = ordered.slice(0, maxVisible);
+		const hiddenCount = ordered.length - shown.length;
+
+		for (const task of shown) {
+			const glyph =
+				task.status === "in_progress"
+					? theme.fg("accent", "◐")
+					: task.status === "completed"
+						? theme.fg("success", "✓")
+						: theme.fg("muted", "○");
+			const labelText = task.status === "in_progress" && task.activeForm ? task.activeForm : task.subject;
+			const maxLabelW = Math.max(4, innerW - 2);
+			const truncated = truncateToWidth(labelText.replace(/\s+/g, " ").trim(), maxLabelW, "…");
+			const styledLabel =
+				task.status === "completed"
+					? theme.fg("dim", truncated)
+					: task.status === "in_progress"
+						? theme.fg("text", truncated)
+						: theme.fg("muted", truncated);
+			out.push(boxRow(`${glyph} ${styledLabel}`, { kind: "open-todos-modal" }));
+		}
+
+		if (hiddenCount > 0) {
+			out.push(
+				boxRow(theme.fg("dim", `+${hiddenCount} more (Ctrl+Shift+T)`), {
+					kind: "open-todos-modal",
+				}),
+			);
+		}
+
+		out.push({ text: " " + b(`╰${"─".repeat(Math.max(0, boxW - 2))}╯`) + " " });
+		return out;
 	}
 
 	function buildHeaderRows(width: number): Array<{ text: string; action?: RowAction }> {
@@ -1382,6 +1682,10 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			new InteractivePane(buildBodyRows, handleRowAction),
 			{ follow: "none", primary: false, scrollbar: "auto" },
 		);
+		const todos = new SidebarScroll(
+			new InteractivePane(buildTodoRows, handleRowAction),
+			{ follow: "none", primary: false, scrollbar: "hidden" },
+		);
 		const quota = new SidebarScroll(
 			new InteractivePane(buildQuotaRows, handleRowAction),
 			{ follow: "none", primary: false, scrollbar: "hidden" },
@@ -1389,6 +1693,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		return new VStack([
 			{ component: header, basis: "auto", grow: 0, shrink: 0 },
 			{ component: body, basis: 0, grow: 1, shrink: 1 },
+			{ component: todos, basis: "auto", grow: 0, shrink: 0 },
 			{ component: quota, basis: "auto", grow: 0, shrink: 0 },
 		]);
 	}
@@ -1729,6 +2034,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		attachProbe(ctx);
 		if (ctx.mode !== "tui") return;
 		startTimers();
+		refreshTodos(ctx);
 		void refreshGitAndTree();
 		void refreshAllQuotas();
 	});
@@ -1738,8 +2044,21 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		expandedDirs.clear();
 		attachProbe(ctx);
 		if (ctx.mode !== "tui") return;
+		refreshTodos(ctx);
 		void refreshGitAndTree();
 		void refreshAllQuotas();
+	});
+
+	pi.on("session_tree", async (_event, ctx) => {
+		activeCtx = ctx;
+		if (ctx.mode !== "tui") return;
+		refreshTodos(ctx);
+	});
+
+	pi.on("session_compact", async (_event, ctx) => {
+		activeCtx = ctx;
+		if (ctx.mode !== "tui") return;
+		refreshTodos(ctx);
 	});
 
 	pi.on("model_select", async (_event, ctx) => {
@@ -1748,9 +2067,20 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		void refreshAllQuotas();
 	});
 
+	pi.on("tool_execution_end", async (event, ctx) => {
+		if (ctx.mode !== "tui") return;
+		if (event.toolName === "todo" && !event.isError) {
+			const details = (event.result as { details?: unknown } | undefined)?.details;
+			refreshTodos(ctx, details);
+		}
+	});
+
 	pi.on("tool_result", async (event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		const name = event.toolName;
+		if (name === "todo") {
+			refreshTodos(ctx, (event as { details?: unknown }).details);
+		}
 		if (name === "write" || name === "edit" || name === "bash" || name === "codemode") {
 			scheduleRefresh(300);
 		}
@@ -1758,6 +2088,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 
 	pi.on("agent_end", async (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
+		refreshTodos(ctx);
 		scheduleRefresh(200);
 	});
 
@@ -1767,9 +2098,20 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		unsubInput = undefined;
 		mouseResizeHandler = undefined;
 		draggingDivider = false;
+		todoTasks = [];
+		todoModalOpen = false;
 		restoreLayout();
 		activeTui = undefined;
 		activeCtx = undefined;
+	});
+
+	// Open centered Todos modal (Ctrl+Shift+T)
+	pi.registerShortcut("ctrl+shift+t", {
+		description: "Open Todos overlay popup",
+		handler: async (ctx) => {
+			if (ctx.mode !== "tui") return;
+			await openTodosModal(ctx);
+		},
 	});
 
 	// Toggle sidebar (Alt+E)

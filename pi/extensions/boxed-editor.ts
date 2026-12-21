@@ -1,6 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	CustomEditor,
 	type ExtensionAPI,
@@ -15,6 +16,63 @@ const OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const APC_RE = /\x1b_[^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const HISTORY_PATH = join(homedir(), ".pi", "agent", "state", "prompt-history.json");
 const MAX_HISTORY = 100;
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+const MAX_PASTED_IMAGES = 8;
+const MAX_SUBMITTED_HISTORY = 32;
+
+const IMAGE_REGISTRY_SYM = Symbol.for("pi.pasted-image-registry.v1");
+const IMAGE_TOKEN_RE = /\[Image #(\d+)\]/g;
+const TRAILING_IMAGE_TOKEN_RE = /\[Image #(\d+)\]$/;
+
+const IMAGE_EXT_TO_MIME: Record<string, string> = {
+	".png": "image/png",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".webp": "image/webp",
+	".gif": "image/gif",
+};
+
+interface PastedImageEntry {
+	id: number;
+	path: string;
+	mimeType: string;
+	filename: string;
+}
+
+interface PastedImageRegistry {
+	nextId: number;
+	active: Map<number, PastedImageEntry>;
+	submitted: Map<number, PastedImageEntry>;
+	listeners: Set<() => void>;
+}
+
+function getImageRegistry(): PastedImageRegistry {
+	const g = globalThis as Record<symbol, unknown>;
+	let reg = g[IMAGE_REGISTRY_SYM] as PastedImageRegistry | undefined;
+	if (!reg) {
+		reg = {
+			nextId: 1,
+			active: new Map(),
+			submitted: new Map(),
+			listeners: new Set(),
+		};
+		g[IMAGE_REGISTRY_SYM] = reg;
+	} else if (!reg.listeners) {
+		reg.listeners = new Set();
+	}
+	return reg;
+}
+
+function notifyImageRegistryChange(): void {
+	const reg = getImageRegistry();
+	for (const listener of reg.listeners) {
+		try {
+			listener();
+		} catch {
+			// ignore listener errors
+		}
+	}
+}
 
 function stripAnsi(text: string): string {
 	return text.replace(ANSI_SGR_RE, "").replace(OSC_RE, "").replace(APC_RE, "");
@@ -77,6 +135,91 @@ function extractSessionUserPrompts(ctx: ExtensionContext): string[] {
 	return prompts.slice(-MAX_HISTORY);
 }
 
+function resolveCandidateImagePath(rawToken: string, cwd: string): { path: string; mimeType: string } | null {
+	let token = rawToken.trim();
+	if (!token) return null;
+
+	// Strip matching surrounding quotes (e.g. from drag-and-drop or shell quoting)
+	if (
+		(token.startsWith("'") && token.endsWith("'")) ||
+		(token.startsWith('"') && token.endsWith('"'))
+	) {
+		token = token.slice(1, -1).trim();
+	}
+	if (!token) return null;
+
+	if (token.startsWith("file://")) {
+		try {
+			token = fileURLToPath(token);
+		} catch {
+			return null;
+		}
+	} else {
+		// Unescape shell-escaped spaces from terminal drag-and-drop
+		token = token.replace(/\\ /g, " ");
+	}
+
+	if (token.startsWith("@")) token = token.slice(1);
+	if (token.startsWith("~/")) {
+		token = resolve(homedir(), token.slice(2));
+	} else if (token.startsWith("/") || token.startsWith("./") || token.startsWith("../")) {
+		token = isAbsolute(token) ? token : resolve(cwd, token);
+	} else {
+		return null;
+	}
+
+	const mimeType = IMAGE_EXT_TO_MIME[extname(token).toLowerCase()];
+	if (!mimeType || !existsSync(token)) return null;
+
+	try {
+		const st = statSync(token);
+		if (!st.isFile() || st.size === 0 || st.size > MAX_IMAGE_BYTES) return null;
+	} catch {
+		return null;
+	}
+
+	return { path: token, mimeType };
+}
+
+function splitPathTokens(text: string): string[] {
+	const tokens: string[] = [];
+	const re = /'[^']*'|"[^"]*"|(?:\\ |[^\s])+/g;
+	let match: RegExpExecArray | null;
+	while ((match = re.exec(text)) !== null) {
+		if (match[0]) tokens.push(match[0]);
+	}
+	return tokens;
+}
+
+function extractStandaloneLocalImagePaths(
+	text: string,
+	cwd: string,
+): Array<{ path: string; mimeType: string }> | null {
+	const trimmed = text.trim();
+	if (!trimmed) return null;
+
+	// Fast path: single path (handles unquoted paths containing spaces)
+	const single = resolveCandidateImagePath(trimmed, cwd);
+	if (single) return [single];
+
+	// Multi-file paste: every whitespace/newline-separated token must be a local image file
+	const tokens = splitPathTokens(trimmed);
+	if (tokens.length === 0 || tokens.length > MAX_PASTED_IMAGES) return null;
+
+	const resolved: Array<{ path: string; mimeType: string }> = [];
+	for (const token of tokens) {
+		const item = resolveCandidateImagePath(token, cwd);
+		if (!item) return null;
+		resolved.push(item);
+	}
+	return resolved;
+}
+
+function highlightImageTokens(line: string, style: (s: string) => string): string {
+	if (!line.includes("[Image #")) return line;
+	return line.replace(IMAGE_TOKEN_RE, (match) => style(match));
+}
+
 function extractBorderIndicator(line: string): string {
 	const plain = stripAnsi(line).replace(/^─+/, "").replace(/─+$/, "").trim();
 	return plain;
@@ -113,10 +256,27 @@ function padContentPreservingCursor(line: string, targetWidth: number): string {
 class BoxedEditor extends CustomEditor {
 	private readonly ctx: ExtensionContext;
 	private persistedHistory: string[];
+	private wrappedOnSubmit?: (text: string) => void;
 
 	constructor(tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager, ctx: ExtensionContext) {
 		super(tui, theme, keybindings, { paddingX: 0 });
 		this.ctx = ctx;
+
+		// Wrap onSubmit so submitted [Image #N] tokens move cleanly into submitted registry
+		Object.defineProperty(this, "onSubmit", {
+			configurable: true,
+			get: () => {
+				const inner = this.wrappedOnSubmit;
+				if (!inner) return undefined;
+				return (text: string) => {
+					this.commitActiveImagesForSubmit(text);
+					inner(text);
+				};
+			},
+			set: (handler: ((text: string) => void) | undefined) => {
+				this.wrappedOnSubmit = handler;
+			},
+		});
 
 		// Seed Up/Down history from persistent global history + current session user prompts (oldest -> newest)
 		const merged: string[] = [];
@@ -132,6 +292,125 @@ class BoxedEditor extends CustomEditor {
 		for (const item of this.persistedHistory) {
 			super.addToHistory(item);
 		}
+	}
+
+	private commitActiveImagesForSubmit(text: string): void {
+		const reg = getImageRegistry();
+		const referenced = new Set<number>();
+		IMAGE_TOKEN_RE.lastIndex = 0;
+		let match: RegExpExecArray | null;
+		while ((match = IMAGE_TOKEN_RE.exec(text)) !== null) {
+			referenced.add(Number(match[1]));
+		}
+		for (const id of referenced) {
+			const entry = reg.active.get(id);
+			if (entry) {
+				reg.submitted.delete(id);
+				reg.submitted.set(id, entry);
+			}
+		}
+		while (reg.submitted.size > MAX_SUBMITTED_HISTORY) {
+			const oldestKey = reg.submitted.keys().next().value;
+			if (oldestKey === undefined) break;
+			reg.submitted.delete(oldestKey);
+		}
+		const hadActive = reg.active.size > 0;
+		reg.active.clear();
+		reg.nextId = 1;
+		if (hadActive) notifyImageRegistryChange();
+	}
+
+	private syncActiveImagesWithText(text: string): void {
+		const reg = getImageRegistry();
+		if (reg.active.size === 0) return;
+		const present = new Set<number>();
+		IMAGE_TOKEN_RE.lastIndex = 0;
+		let match: RegExpExecArray | null;
+		while ((match = IMAGE_TOKEN_RE.exec(text)) !== null) {
+			present.add(Number(match[1]));
+		}
+		let changed = false;
+		for (const id of [...reg.active.keys()]) {
+			if (!present.has(id)) {
+				reg.active.delete(id);
+				changed = true;
+			}
+		}
+		if (reg.active.size === 0) {
+			reg.nextId = 1;
+		}
+		if (changed) notifyImageRegistryChange();
+	}
+
+	private insertImagePlaceholders(items: Array<{ path: string; mimeType: string }>): void {
+		const reg = getImageRegistry();
+		const markers: string[] = [];
+		for (const item of items) {
+			const id = reg.nextId++;
+			reg.active.set(id, {
+				id,
+				path: item.path,
+				mimeType: item.mimeType,
+				filename: basename(item.path),
+			});
+			markers.push(`[Image #${id}]`);
+		}
+
+		const cursor = this.getCursor();
+		const line = this.getLines()[cursor.line] ?? "";
+		const charBefore = cursor.col > 0 ? line[cursor.col - 1] : "";
+		const charAfter = line[cursor.col] ?? "";
+		const leadingSpace = charBefore && !/\s/.test(charBefore) ? " " : "";
+		const trailingSpace = !charAfter || !/\s/.test(charAfter) ? " " : "";
+		super.insertTextAtCursor(`${leadingSpace}${markers.join(" ")}${trailingSpace}`);
+		notifyImageRegistryChange();
+	}
+
+	override setText(text: string): void {
+		super.setText(text);
+		this.syncActiveImagesWithText(text);
+	}
+
+	override insertTextAtCursor(text: string): void {
+		const images = extractStandaloneLocalImagePaths(text, this.ctx.cwd);
+		if (images && images.length > 0) {
+			this.insertImagePlaceholders(images);
+			return;
+		}
+		super.insertTextAtCursor(text);
+	}
+
+	override handleInput(data: string): void {
+		// Intercept bracketed paste containing standalone local image path(s) or file:// image URI(s)
+		if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~")) {
+			const pasted = data.slice(6, -6);
+			const images = extractStandaloneLocalImagePaths(pasted, this.ctx.cwd);
+			if (images && images.length > 0) {
+				this.insertImagePlaceholders(images);
+				return;
+			}
+		}
+
+		// Delete an entire [Image #N] token with a single Backspace press
+		if (this.keybindings.matches(data, "tui.editor.deleteCharBackward")) {
+			const cursor = this.getCursor();
+			const line = this.getLines()[cursor.line] ?? "";
+			const before = line.slice(0, cursor.col);
+			const match = TRAILING_IMAGE_TOKEN_RE.exec(before);
+			if (match) {
+				const tokenId = Number(match[1]);
+				for (let i = 0; i < match[0].length; i++) {
+					super.handleInput(data);
+				}
+				getImageRegistry().active.delete(tokenId);
+				this.syncActiveImagesWithText(this.getText());
+				notifyImageRegistryChange();
+				return;
+			}
+		}
+
+		super.handleInput(data);
+		this.syncActiveImagesWithText(this.getText());
 	}
 
 	override addToHistory(text: string): void {
@@ -188,7 +467,8 @@ class BoxedEditor extends CustomEditor {
 
 		for (let i = 1; i < bottomBorderIndex; i++) {
 			const prefix = i === 1 ? firstPrefix : contPrefix;
-			const body = padContentPreservingCursor(lines[i] ?? "", contentWidth);
+			const styledLine = highlightImageTokens(lines[i] ?? "", (tok) => thm.fg("accent", tok));
+			const body = padContentPreservingCursor(styledLine, contentWidth);
 			out.push(`${prefix}${body}${rightSuffix}`);
 		}
 
@@ -242,5 +522,10 @@ export default function boxedEditorExtension(pi: ExtensionAPI): void {
 			clearTimeout(installTimer);
 			installTimer = undefined;
 		}
+		const reg = getImageRegistry();
+		const hadActive = reg.active.size > 0;
+		reg.active.clear();
+		reg.nextId = 1;
+		if (hadActive) notifyImageRegistryChange();
 	});
 }

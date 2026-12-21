@@ -28,6 +28,7 @@
   "outputPad": 1,
   "editorPaddingX": 1,
   "showHardwareCursor": true,
+  "showLastPrompt": false,
   "markdown": {
     "mermaid": "streaming"
   },
@@ -68,7 +69,7 @@
     },
     "layout": {
       "left": ["model", "custom:thinking_level"],
-      "right": ["context_pct", "cache_read", "cost", "custom:turn_metrics"],
+      "right": ["context_pct", "cache_read", "cost", "custom:turn_metrics", "custom:todo_progress", "custom:last_prompt"],
       "secondary": ["subagents"]
     },
     "hiddenExtensionStatusKeys": [
@@ -92,6 +93,22 @@
         "id": "turn_metrics",
         "statusKey": "turn-metrics",
         "position": "right",
+        "hideWhenMissing": true,
+        "excludeFromExtensionStatuses": true
+      },
+      {
+        "id": "todo_progress",
+        "statusKey": "todo-progress",
+        "position": "right",
+        "selfColorize": true,
+        "hideWhenMissing": true,
+        "excludeFromExtensionStatuses": true
+      },
+      {
+        "id": "last_prompt",
+        "statusKey": "last-prompt",
+        "position": "right",
+        "color": "dim",
         "hideWhenMissing": true,
         "excludeFromExtensionStatuses": true
       }
