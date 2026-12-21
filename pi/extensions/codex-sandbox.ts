@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { constants as osConstants, homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import {
 	type BashOperations,
 	createBashToolDefinition,
@@ -387,7 +387,6 @@ function summarizeCmd(command: string, maxLen = 72): string {
 export default function codexSandboxExtension(pi: ExtensionAPI): void {
 	const bwrapPath = detectBwrapPath();
 	let mode: SandboxMode = bwrapPath ? "workspace-write" : "off";
-	let activeCtx: ExtensionContext | undefined;
 
 	const updateStatus = (ctx: ExtensionContext | undefined): void => {
 		if (!ctx || ctx.mode !== "tui" || !ctx.hasUI) return;
@@ -430,7 +429,6 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 		renderCall: hostTool.renderCall,
 		renderResult: hostTool.renderResult,
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
-			activeCtx = ctx;
 			const execParams = { command: params.command, timeout: params.timeout };
 
 			// 1) Sandbox disabled or bwrap missing -> run directly on host.
@@ -554,7 +552,6 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("sandbox", {
 		description: "View or switch Codex-style bwrap sandbox mode (workspace-write | net | off)",
 		handler: async (args, ctx) => {
-			activeCtx = ctx;
 			const arg = (args ?? "").trim().toLowerCase();
 			if (!bwrapPath) {
 				ctx.ui.notify("bubblewrap (/usr/bin/bwrap) not found; sandbox unavailable.", "error");
@@ -586,17 +583,11 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_start", (_event, ctx) => {
-		activeCtx = ctx;
 		updateStatus(ctx);
 	});
 
 	pi.on("session_switch", (_event, ctx) => {
-		activeCtx = ctx;
 		updateStatus(ctx);
-	});
-
-	pi.on("session_shutdown", () => {
-		activeCtx = undefined;
 	});
 }
 
