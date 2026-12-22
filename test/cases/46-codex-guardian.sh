@@ -577,13 +577,16 @@ try {
 			ui: {
 				notify() {},
 				select: async () => undefined,
-				async custom(factory) {
+				async custom(factory, options) {
+					assert.equal(Boolean(options?.overlay), false, "guardian settings panel renders inline at bottom (not floating overlay)");
 					let closed = false;
 					const fakeTui = { terminal: { rows: 30, columns: 90 }, requestRender() {} };
 					const comp = await factory(fakeTui, mockTheme, {}, () => {
 						closed = true;
 					});
 					const frame0 = comp.render(80);
+					assert.ok(frame0[0].includes("─"), "bottom panel uses full-width horizontal top rule");
+					assert.ok(!frame0[0].includes("╭"), "bottom panel does not render floating rounded box");
 					assert.ok(frame0.some((l) => l.includes("自动审批") && l.includes("开启")), "panel shows merged auto switch");
 					assert.ok(frame0.some((l) => l.includes("思考档位") && l.includes("low")), "panel shows thinking level");
 					// Toggle auto -> user on row 0

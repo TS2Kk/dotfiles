@@ -78,7 +78,8 @@ pi/extensions/filter-output/	~/.pi/agent/extensions/filter-output/	user	yaocccc/
 pi/extensions/ui/	~/.pi/agent/extensions/ui/	user	yaocccc/pi 可选扩展 UI 适配目录（ask-question、filter-output）	mirror
 pi/extensions/pi-permission-system/config.json	~/.pi/agent/extensions/pi-permission-system/config.json	user	Pi Agent 全局 AST 权限策略与敏感路径黑名单
 pi/templates/ctf-permission-config.json	~/.pi/agent/templates/ctf-permission-config.json	user	Pi Agent CTF/安全研究项目级权限模板（放行断网 ctfrun/ctfdbg 与静态分析，联网参数仍确认）
-pi/extensions/dual-memory.ts	~/.pi/agent/extensions/dual-memory.ts	user	Pi Agent 纯 Markdown 双层记忆扩展（全局 + 按项目目录自动挂载）
+pi/extensions/dual-memory/	~/.pi/agent/extensions/dual-memory/	user	Pi Agent 双层记忆扩展（硬字符上限、防投毒增量提取、后台自动整理、备份回滚与底部设置面板）	mirror
+pi/dual-memory.json	~/.pi/agent/dual-memory.json	user	Pi Agent 双层记忆与自动整理运行态配置（/memory 设置面板会改写）	state
 pi/extensions/subagent-controls.ts	~/.pi/agent/extensions/subagent-controls.ts	user	Pi Agent /subagent-model 交互切换与单轮/单日费用软上限提醒
 pi/extensions/shadow-checkpoint.ts	~/.pi/agent/extensions/shadow-checkpoint.ts	user	Pi Agent Shadow Git 隐藏快照与 /tree 回溯联动扩展
 pi/subagents-worktrees.json	~/.pi/agent/subagents-worktrees.json	user	Pi Agent 子代理 Git Worktree 隔离白名单配置

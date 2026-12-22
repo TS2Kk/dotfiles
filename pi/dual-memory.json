@@ -1,0 +1,15 @@
+{
+  "autoExtract": true,
+  "autoCompact": true,
+  "provider": "rainyun",
+  "model": "deepseek-v4.1-flash-1214",
+  "thinkingLevel": "low",
+  "globalMaxChars": 4000,
+  "projectMaxChars": 6000,
+  "softCompactRatio": 0.8,
+  "compactTargetRatio": 0.75,
+  "minNewUserTurns": 3,
+  "cooldownMs": 300000,
+  "timeoutMs": 25000,
+  "maxBackups": 5
+}

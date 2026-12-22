@@ -1,6 +1,14 @@
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem, Component, TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import {
+	clampIndex,
+	collectModelOptions,
+	decodeInputKey,
+	isKeyReleaseSeq,
+	type ModelOption,
+	renderBottomPanel,
+} from "../shared/bottom-panel.ts";
+import {
 	ALL_THINKING_LEVELS,
 	getGlobalGuardianConfigPath,
 	getGlobalGuardianPolicyPath,
@@ -91,56 +99,6 @@ export function getGuardianArgumentCompletions(argumentPrefix: string): Autocomp
 	return null;
 }
 
-function clampIndex(value: number, min: number, max: number): number {
-	if (max < min) return min;
-	return Math.max(min, Math.min(max, value));
-}
-
-function isKeyReleaseSeq(data: string): boolean {
-	// Kitty CSI u release event: \x1b[<key>;<mod>:3u
-	return /^\x1b\[\d+;\d+:3[u~A-Z]$/.test(data);
-}
-
-function decodeInputKey(data: string):
-	| { kind: "up" | "down" | "left" | "right" | "enter" | "escape" | "backspace" | "space" | "ctrl+j" | "ctrl+k" | "ctrl+c" }
-	| { kind: "char"; char: string }
-	| { kind: "other" } {
-	if (data === "\x1b[A" || data === "\x1bOA") return { kind: "up" };
-	if (data === "\x1b[B" || data === "\x1bOB") return { kind: "down" };
-	if (data === "\x1b[D" || data === "\x1bOD") return { kind: "left" };
-	if (data === "\x1b[C" || data === "\x1bOC") return { kind: "right" };
-	if (data === "\r" || data === "\x1b[13u" || data === "\x1b[13;1u") return { kind: "enter" };
-	if (data === "\x1b" || data === "\x1b[27u" || data === "\x1b[27;1u") return { kind: "escape" };
-	if (data === "\x7f" || data === "\x08" || data === "\x1b[127u" || data === "\x1b[127;1u") {
-		return { kind: "backspace" };
-	}
-	if (data === " " || data === "\x1b[32u" || data === "\x1b[32;1u") return { kind: "space" };
-	if (data === "\x0a" || data === "\x1b[106;5u") return { kind: "ctrl+j" };
-	if (data === "\x0b" || data === "\x1b[107;5u") return { kind: "ctrl+k" };
-	if (data === "\x03" || data === "\x1b[99;5u") return { kind: "ctrl+c" };
-
-	// Kitty CSI u printable key: \x1b[<code>u or \x1b[<code>;1u or \x1b[<code>;2u (shift)
-	const csiU = /^\x1b\[(\d+)(?:;(1|2))?u$/.exec(data);
-	if (csiU) {
-		const code = Number(csiU[1]);
-		if (code >= 0x20 && code !== 0x7f && code <= 0x10ffff) {
-			const ch = String.fromCodePoint(code);
-			if (ch === " ") return { kind: "space" };
-			return { kind: "char", char: csiU[2] === "2" ? ch.toUpperCase() : ch };
-		}
-		return { kind: "other" };
-	}
-
-	if (!data.startsWith("\x1b") && data.length > 0) {
-		const cp = data.codePointAt(0);
-		if (cp !== undefined && cp >= 0x20 && cp !== 0x7f) {
-			return { kind: "char", char: data };
-		}
-	}
-
-	return { kind: "other" };
-}
-
 function formatStatusReport(engine: GuardianEngine, ctx: ExtensionCommandContext, agentDir: string): string {
 	const cfg = engine.getConfig();
 	const stats = engine.getStats();
@@ -192,57 +150,6 @@ function formatRecentLog(engine: GuardianEngine): string {
 		);
 	}
 	return lines.join("\n");
-}
-
-interface ModelOption {
-	spec: string; // "chat" or "provider/id"
-	label: string;
-	hint: string;
-	isScoped: boolean;
-}
-
-function collectModelOptions(ctx: ExtensionCommandContext): ModelOption[] {
-	const available = ctx.modelRegistry.getAvailable();
-	const scopedSet = new Set<string>();
-	for (const item of ctx.scopedModels ?? []) {
-		const m = (item as { model?: { provider?: string; id?: string } })?.model;
-		if (m?.provider && m?.id) scopedSet.add(`${m.provider}/${m.id}`);
-	}
-
-	const sessionLabel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "未选定";
-	const options: ModelOption[] = [
-		{
-			spec: "chat",
-			label: "跟随主会话",
-			hint: sessionLabel,
-			isScoped: true,
-		},
-	];
-
-	const scopedList: ModelOption[] = [];
-	const otherList: ModelOption[] = [];
-	const seen = new Set<string>();
-
-	for (const m of available) {
-		const spec = `${m.provider}/${m.id}`;
-		if (seen.has(spec)) continue;
-		seen.add(spec);
-		const levels = getModelSupportedThinkingLevels(m);
-		const levelSummary = levels.length === 1 && levels[0] === "off" ? "无思考" : levels.join("/");
-		const isScoped = scopedSet.has(spec);
-		const opt: ModelOption = {
-			spec,
-			label: spec,
-			hint: isScoped ? `★ ${levelSummary}` : levelSummary,
-			isScoped,
-		};
-		if (isScoped) scopedList.push(opt);
-		else otherList.push(opt);
-	}
-
-	scopedList.sort((a, b) => a.spec.localeCompare(b.spec));
-	otherList.sort((a, b) => a.spec.localeCompare(b.spec));
-	return [...options, ...scopedList, ...otherList];
 }
 
 type PanelView = "main" | "model" | "log";
@@ -459,43 +366,16 @@ async function openGuardianSettingsPanel(
 				tui.requestRender();
 			};
 
-			const renderBox = (
+			const renderPanel = (
 				width: number,
 				title: string,
 				titleBadge: string,
 				bodyRows: Array<{ line: string; onClick?: () => void }>,
 				footerLine: string,
 			): string[] => {
-				const boxW = Math.max(16, Math.min(width, 74));
-				const innerW = Math.max(14, boxW - 2);
-				const b = (s: string) => theme.fg("border", s);
-				const out: string[] = [];
-				rowHits = [];
-
-				const badgePart = titleBadge ? ` ${titleBadge}` : "";
-				const headPlainW = visibleWidth(` ${title} `) + visibleWidth(badgePart);
-				const topFill = Math.max(0, boxW - 3 - headPlainW);
-				out.push(
-					truncateToWidth(
-						b("╭─") +
-							theme.bold(theme.fg("accent", ` ${title} `)) +
-							badgePart +
-							b(`${"─".repeat(topFill)}╮`),
-						boxW,
-						"…",
-					),
-				);
-
-				for (const row of bodyRows) {
-					const y = out.length;
-					out.push(`${b("│")}${padToWidth(row.line, innerW)}${b("│")}`);
-					if (row.onClick) rowHits.push({ y, action: row.onClick });
-				}
-
-				out.push(b(`├${"─".repeat(innerW)}┤`));
-				out.push(`${b("│")}${padToWidth(` ${footerLine}`, innerW)}${b("│")}`);
-				out.push(b(`╰${"─".repeat(innerW)}╯`));
-				return out;
+				const rendered = renderBottomPanel(width, theme, title, titleBadge, bodyRows, footerLine);
+				rowHits = rendered.hits;
+				return rendered.lines;
 			};
 
 			const renderMainView = (width: number): string[] => {
@@ -504,8 +384,7 @@ async function openGuardianSettingsPanel(
 				const rows = getMainRows();
 				mainIdx = clampIndex(mainIdx, 0, rows.length - 1);
 
-				const boxW = Math.max(16, Math.min(width, 74));
-				const innerW = Math.max(14, boxW - 2);
+				const safeW = Math.max(16, width);
 				const badgeText =
 					breakerMs > 0
 						? theme.fg("error", `[熔断 ${Math.ceil(breakerMs / 1000)}s]`)
@@ -522,13 +401,13 @@ async function openGuardianSettingsPanel(
 					const labelText = selected
 						? theme.bold(theme.fg("text", padToWidth(row.label, labelCol)))
 						: theme.fg("muted", padToWidth(row.label, labelCol));
-					const valBudget = Math.max(8, innerW - labelCol - 5);
+					const valBudget = Math.max(8, safeW - labelCol - 6);
 					const valClipped = truncateToWidth(row.value, valBudget, "…");
 					const valText = selected
 						? theme.bold(theme.fg(row.valueColor, valClipped))
 						: theme.fg(row.valueColor, valClipped);
 					body.push({
-						line: ` ${cursor} ${labelText} ${valText}`,
+						line: `  ${cursor} ${labelText} ${valText}`,
 						onClick: () => {
 							mainIdx = idx;
 							activateMainRow(row.id, 1);
@@ -541,10 +420,10 @@ async function openGuardianSettingsPanel(
 				const descText = notice
 					? theme.fg("success", `✓ ${notice}`)
 					: theme.fg("dim", selectedRow.description);
-				body.push({ line: ` ${truncateToWidth(descText, innerW - 2, "…")}` });
+				body.push({ line: `  ${truncateToWidth(descText, Math.max(8, safeW - 4), "…")}` });
 
 				const footer = theme.fg("dim", "↑↓/jk 移动 · Enter/←→ 切换 · Esc/q 关闭");
-				return renderBox(width, "Codex Guardian", badgeText, body, footer);
+				return renderPanel(width, "Codex Guardian", badgeText, body, footer);
 			};
 
 			const renderModelView = (width: number): string[] => {
@@ -553,9 +432,8 @@ async function openGuardianSettingsPanel(
 				const filtered = getFilteredModels();
 				modelIdx = clampIndex(modelIdx, 0, Math.max(0, filtered.length - 1));
 
-				const boxW = Math.max(16, Math.min(width, 74));
-				const innerW = Math.max(14, boxW - 2);
-				const maxRows = Math.max(6, Math.min(12, (tui.terminal.rows || 24) - 10));
+				const safeW = Math.max(16, width);
+				const maxRows = Math.max(6, Math.min(10, (tui.terminal.rows || 24) - 10));
 
 				if (modelIdx < modelScroll) modelScroll = modelIdx;
 				if (modelIdx >= modelScroll + maxRows) modelScroll = modelIdx - maxRows + 1;
@@ -566,59 +444,64 @@ async function openGuardianSettingsPanel(
 				const queryDisplay = modelQuery
 					? theme.fg("text", modelQuery) + (modelSearchMode ? theme.fg("accent", "▏") : "")
 					: theme.fg("dim", modelSearchMode ? "输入筛选模型…▏" : "按 / 搜索模型");
-				body.push({ line: ` ${promptPrefix} ${queryDisplay}` });
-				body.push({ line: theme.fg("border", ` ${"─".repeat(Math.max(4, innerW - 2))}`) });
+				body.push({ line: `  ${promptPrefix} ${queryDisplay}` });
+				body.push({ line: "" });
 
 				if (filtered.length === 0) {
-					body.push({ line: theme.fg("dim", " 无匹配模型") });
+					body.push({ line: theme.fg("dim", "  无匹配模型") });
 				} else {
 					const visible = filtered.slice(modelScroll, modelScroll + maxRows);
+					const listWidth = Math.min(safeW, 92);
 					visible.forEach((opt, offset) => {
 						const absIdx = modelScroll + offset;
 						const selected = absIdx === modelIdx;
 						const isCurrent = opt.spec === curSpec;
 						const cursor = selected ? theme.fg("accent", "❯") : isCurrent ? theme.fg("success", "●") : " ";
-						const hintClipped = truncateToWidth(opt.hint, 22, "…");
+						const hintClipped = truncateToWidth(opt.hint, 26, "…");
 						const hintW = visibleWidth(hintClipped);
-						const labelBudget = Math.max(10, innerW - hintW - 6);
+						const labelBudget = Math.max(10, listWidth - hintW - 8);
 						const labelClipped = truncateToWidth(opt.label, labelBudget, "…");
 						const labelStyled = selected
 							? theme.bold(theme.fg("text", labelClipped))
 							: isCurrent
 								? theme.fg("success", labelClipped)
 								: theme.fg("text", labelClipped);
-						const gap = Math.max(1, innerW - 4 - visibleWidth(labelClipped) - hintW);
+						const gap = Math.max(2, listWidth - 6 - visibleWidth(labelClipped) - hintW);
 						const hintStyled = opt.isScoped
 							? theme.fg("accent", hintClipped)
 							: theme.fg("dim", hintClipped);
 						body.push({
-							line: ` ${cursor} ${labelStyled}${" ".repeat(gap)}${hintStyled}`,
+							line: `  ${cursor} ${labelStyled}${" ".repeat(gap)}${hintStyled}`,
 							onClick: () => {
 								modelIdx = absIdx;
 								applySelectedModel(opt);
 							},
 						});
 					});
+					if (filtered.length > maxRows) {
+						body.push({
+							line: theme.fg("dim", `  (${modelIdx + 1}/${filtered.length})`),
+						});
+					}
 				}
 
 				const countBadge = theme.fg("dim", `[${filtered.length}]`);
 				const footer = modelSearchMode
 					? theme.fg("dim", "输入筛选 · ↑↓/Ctrl+J/K 移动 · Enter 确认 · Esc 退出搜索")
 					: theme.fg("dim", "↑↓/jk 移动 · / 搜索 · Enter 选择 · Esc/h 返回");
-				return renderBox(width, "选择审查模型", countBadge, body, footer);
+				return renderPanel(width, "选择审查模型", countBadge, body, footer);
 			};
 
 			const renderLogView = (width: number): string[] => {
 				const entries = [...engine.getStats().recent].reverse();
 				logIdx = clampIndex(logIdx, 0, Math.max(0, entries.length - 1));
 
-				const boxW = Math.max(16, Math.min(width, 74));
-				const innerW = Math.max(14, boxW - 2);
-				const maxLines = Math.max(6, Math.min(16, (tui.terminal.rows || 24) - 9));
+				const safeW = Math.max(16, width);
+				const maxLines = Math.max(6, Math.min(12, (tui.terminal.rows || 24) - 9));
 
 				const renderedRows: Array<{ entryIdx: number; line: string; onClick?: () => void }> = [];
 				if (entries.length === 0) {
-					renderedRows.push({ entryIdx: 0, line: theme.fg("dim", " 本会话暂无审批记录") });
+					renderedRows.push({ entryIdx: 0, line: theme.fg("dim", "  本会话暂无审批记录") });
 				} else {
 					entries.forEach((entry, idx) => {
 						const selected = idx === logIdx;
@@ -633,8 +516,8 @@ async function openGuardianSettingsPanel(
 									: theme.fg("success", "✓");
 						const time = theme.fg("dim", entry.timestamp.slice(11, 19));
 						const meta = theme.fg(riskColor(entry.riskLevel), formatRiskShort(entry.riskLevel));
-						const prefix = ` ${cursor}${chev} ${icon} ${time} [${meta}] `;
-						const targetBudget = Math.max(8, innerW - visibleWidth(prefix) - 1);
+						const prefix = `  ${cursor}${chev} ${icon} ${time} [${meta}] `;
+						const targetBudget = Math.max(8, safeW - visibleWidth(prefix) - 2);
 						const targetText = truncateToWidth(summarizeTargetOneLine(entry.value), targetBudget, "…");
 						const toggleEntry = () => {
 							logIdx = idx;
@@ -655,25 +538,25 @@ async function openGuardianSettingsPanel(
 								: "";
 							const durBit = entry.durationMs > 0 ? ` · ${formatDuration(entry.durationMs)}` : "";
 							const metaLine = `${entry.outcome} · ${entry.riskLevel}/${entry.riskScore} · ${src} · 授权 ${entry.userAuthorization}${modelBit}${durBit}`;
-							for (const l of wrapPlainText(metaLine, Math.max(10, innerW - 8))) {
+							for (const l of wrapPlainText(metaLine, Math.max(10, safeW - 10))) {
 								renderedRows.push({
 									entryIdx: idx,
-									line: `${theme.fg("dim", "     │ ")}${theme.fg("dim", l)}`,
+									line: `${theme.fg("dim", "      │ ")}${theme.fg("dim", l)}`,
 									onClick: toggleEntry,
 								});
 							}
-							for (const l of wrapPlainText(`目标: ${entry.value}`, Math.max(10, innerW - 8))) {
+							for (const l of wrapPlainText(`目标: ${entry.value}`, Math.max(10, safeW - 10))) {
 								renderedRows.push({
 									entryIdx: idx,
-									line: `${theme.fg("dim", "     │ ")}${theme.fg("text", l)}`,
+									line: `${theme.fg("dim", "      │ ")}${theme.fg("text", l)}`,
 									onClick: toggleEntry,
 								});
 							}
 							if (entry.rationale) {
-								for (const l of wrapPlainText(`理由: ${entry.rationale}`, Math.max(10, innerW - 8))) {
+								for (const l of wrapPlainText(`理由: ${entry.rationale}`, Math.max(10, safeW - 10))) {
 									renderedRows.push({
 										entryIdx: idx,
-										line: `${theme.fg("dim", "     │ ")}${theme.fg(entry.outcome === "deny" ? "warning" : "muted", l)}`,
+										line: `${theme.fg("dim", "      │ ")}${theme.fg(entry.outcome === "deny" ? "warning" : "muted", l)}`,
 										onClick: toggleEntry,
 									});
 								}
@@ -692,7 +575,7 @@ async function openGuardianSettingsPanel(
 
 				const badge = theme.fg("dim", `[${entries.length}]`);
 				const footer = theme.fg("dim", "↑↓/jk 移动 · Enter/Space 展开 · Esc/h 返回");
-				return renderBox(width, "审批记录", badge, visible, footer);
+				return renderPanel(width, "审批记录", badge, visible, footer);
 			};
 
 			return {
@@ -877,13 +760,6 @@ async function openGuardianSettingsPanel(
 					}
 				},
 			};
-		},
-		{
-			overlay: true,
-			overlayOptions: () => ({
-				verticalAlign: "center",
-				horizontalAlign: "center",
-			}),
 		},
 	);
 }

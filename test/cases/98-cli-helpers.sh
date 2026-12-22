@@ -129,10 +129,10 @@ pass 'mailsend 外置配置、--dry-run 免解密与 --body - 读 stdin 通过'
 # 3) pi-telegram-daemon: dynamic pi lookup, per-child PI_CODING_AGENT_DIR, symlinks, exit 78 on missing telegram.json
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/bin" "$tmp/home/.pi/agent/extensions/codex-guardian" "$tmp/home/.pi/agent/extensions/shared"
+mkdir -p "$tmp/bin" "$tmp/home/.pi/agent/extensions/codex-guardian" "$tmp/home/.pi/agent/extensions/dual-memory" "$tmp/home/.pi/agent/extensions/shared"
 printf '{}' > "$tmp/home/.pi/agent/auth.json"
 printf '{}' > "$tmp/home/.pi/agent/models.json"
-printf '// dual\n' > "$tmp/home/.pi/agent/extensions/dual-memory.ts"
+printf '// dual\n' > "$tmp/home/.pi/agent/extensions/dual-memory/index.ts"
 printf '// sandbox\n' > "$tmp/home/.pi/agent/extensions/codex-sandbox.ts"
 cat > "$tmp/bin/pi" <<'STUB'
 #!/usr/bin/env bash
