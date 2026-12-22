@@ -1072,13 +1072,34 @@ for (const relAgent of ["pi/agents/Explore.md", "pi/agents/reviewer.md"]) {
 	assert.ok(/^\s+edit:\s*deny$/m.test(raw), `${relAgent} denies edit`);
 	assert.ok(/^\s+bash:\s*\n\s+"\*":\s*deny$/m.test(raw), `${relAgent} defaults bash to deny`);
 	assert.ok(/^\s+"rg \*--pre\*":\s*deny$/m.test(raw), `${relAgent} blocks rg --pre`);
-	assert.ok(/^\s+"fd \*-x\*":\s*deny$/m.test(raw), `${relAgent} blocks fd -x`);
-	assert.ok(/^\s+"fd \*--exec\*":\s*deny$/m.test(raw), `${relAgent} blocks fd --exec`);
 	assert.ok(/^\s+"git diff \*--output\*":\s*deny$/m.test(raw), `${relAgent} blocks git diff --output`);
+	assert.ok(/^\s+"git diff \*--ext\*":\s*deny$/m.test(raw), `${relAgent} blocks git diff --ext-diff`);
+	assert.ok(/^\s+"git diff \*--text\*":\s*deny$/m.test(raw), `${relAgent} blocks git diff --textconv`);
 	assert.ok(/^\s+"git log \*--output\*":\s*deny$/m.test(raw), `${relAgent} blocks git log --output`);
+	assert.ok(/^\s+"git log \*--ext\*":\s*deny$/m.test(raw), `${relAgent} blocks git log --ext-diff`);
+	assert.ok(/^\s+"git log \*--text\*":\s*deny$/m.test(raw), `${relAgent} blocks git log --textconv`);
 	assert.ok(/^\s+"git show \*--output\*":\s*deny$/m.test(raw), `${relAgent} blocks git show --output`);
+	assert.ok(/^\s+"git show \*--ext\*":\s*deny$/m.test(raw), `${relAgent} blocks git show --ext-diff`);
+	assert.ok(/^\s+"git show \*--text\*":\s*deny$/m.test(raw), `${relAgent} blocks git show --textconv`);
 	assert.ok(/^\s+"file \*--compile\*":\s*deny$/m.test(raw), `${relAgent} blocks file --compile`);
+	assert.ok(/^\s+"find \*":\s*allow$/m.test(raw), `${relAgent} allows find`);
+	assert.ok(/^\s+"find \*-exec\*":\s*deny$/m.test(raw), `${relAgent} blocks find -exec`);
+	assert.ok(/^\s+"find \*-delete\*":\s*deny$/m.test(raw), `${relAgent} blocks find -delete`);
+	assert.ok(!/"fd \*":\s*allow/m.test(raw), `${relAgent} does not allow fd (bundled -x/-X bypass)`);
+	assert.ok(!/"git branch -a\*":\s*allow/m.test(raw), `${relAgent} does not allow wildcard git branch -a*`);
 }
+
+// reviewer 白名单：只读检索用 find/rg，禁止 fd 与 git grep/cat-file 的选项缩写绕过，并拒绝写/执行型选项
+const reviewerRaw = readFileSync(join(root, "pi/agents/reviewer.md"), "utf8");
+assert.ok(/^\s+"find \*-ok\*":\s*deny$/m.test(reviewerRaw), "reviewer blocks find -ok");
+assert.ok(/^\s+"find \*-fls\*":\s*deny$/m.test(reviewerRaw), "reviewer blocks find -fls");
+assert.ok(!/"git grep/m.test(reviewerRaw), "reviewer does not allow git grep (pager/textconv abbreviations)");
+assert.ok(!/"git cat-file/m.test(reviewerRaw), "reviewer does not allow git cat-file (textconv/filters)");
+assert.ok(/^\s+"sort \*-o\*":\s*deny$/m.test(reviewerRaw), "reviewer blocks sort -o");
+assert.ok(/^\s+"sort \*--compress-program\*":\s*deny$/m.test(reviewerRaw), "reviewer blocks sort --compress-program");
+assert.ok(/^\s+"sort \*-\*o\*":\s*deny$/m.test(reviewerRaw), "reviewer blocks bundled sort -uo/-ro");
+assert.ok(/^\s+"sort \*--c\*":\s*deny$/m.test(reviewerRaw), "reviewer blocks sort --compress-program abbreviations");
+assert.ok(/^\s+"git branch -a":\s*allow$/m.test(reviewerRaw), "reviewer allows exact git branch -a");
 
 const piAgentsMd = readFileSync(join(root, "pi/AGENTS.md"), "utf8");
 assert.ok(piAgentsMd.includes("用户明确授权推送后") && piAgentsMd.includes("最多尝试一次 `git push`"), "AGENTS.md requires explicit push authorization and caps retry to one attempt");

@@ -55,6 +55,8 @@ const {
 	handleSubagentModelCommand,
 } = await loadMod("pi/extensions/subagent-controls/command.ts");
 
+const usageMod = await loadMod("pi/extensions/subagent-controls/usage.ts");
+
 const subagentControlsExt = await loadMod("pi/extensions/subagent-controls/index.ts");
 const { stripAnsi } = await loadMod("pi/extensions/shared/bottom-panel.ts");
 
@@ -752,6 +754,204 @@ assert.ok(
 	),
 	"pi/settings.json defines customItem for subagent-live status",
 );
+
+
+	// 5) Usage accounting: aux LLM spend (guardian/memory/subagents) lands in the session ledger
+	const costTmp = mkdtempSync(join(tmpdir(), "subagent-cost-test-"));
+	const usageNow = new Date().toISOString();
+	const costAgentDir = join(costTmp, "cost-agent");
+	mkdirSync(join(costAgentDir, "state"), { recursive: true });
+	const childSession = join(costTmp, "cost-child.jsonl");
+	const usageObj = (cost, input = 100, output = 20, cacheRead = 10, cacheWrite = 5) => ({
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+		totalTokens: input + output + cacheRead + cacheWrite,
+		cost: { input: cost * 0.2, output: cost * 0.5, cacheRead: cost * 0.2, cacheWrite: cost * 0.1, total: cost },
+	});
+	const childLine = (obj) =>
+		JSON.stringify({ ...obj, id: Math.random().toString(36).slice(2), parentId: null, timestamp: usageNow });
+	const childBase = [
+		childLine({ type: "message", message: { role: "assistant", provider: "magpie", model: "m1", usage: usageObj(0.4) } }),
+		childLine({ type: "message", message: { role: "assistant", provider: "magpie", model: "m1", usage: usageObj(0.3) } }),
+		childLine({ type: "usage", kind: "guardian", provider: "magpie", model: "rainyun/ds", usage: usageObj(0.1) }),
+		childLine({ type: "compaction", usage: usageObj(0.05) }),
+	];
+	writeFileSync(childSession, childBase.join("\n") + "\n", "utf8");
+	const childUsage = usageMod.parseSessionFileUsage(childSession);
+	assert.equal(childUsage.size, 3, "child ledger groups usage by provider/model");
+	assert.ok(Math.abs(childUsage.get("magpie/m1").costTotal - 0.7) < 1e-9);
+	assert.ok(Math.abs(childUsage.get("magpie/rainyun/ds").costTotal - 0.1) < 1e-9);
+	assert.ok(Math.abs(childUsage.get("pi/summary").costTotal - 0.05) < 1e-9);
+	assert.deepEqual(usageMod.splitUsageKey("magpie/rainyun/ds"), { provider: "magpie", model: "rainyun/ds" });
+	assert.equal(usageMod.usageDelta(usageMod.emptyUsageTotals(), undefined), undefined, "zero usage produces no delta");
+	const piUsage = usageMod.toPiUsage(childUsage.get("magpie/m1"));
+	assert.ok(Math.abs(piUsage.cost.total - 0.7) < 1e-9 && piUsage.totalTokens > 0);
+	assert.equal(
+		usageMod.entryCost({ type: "usage", usage: { cost: { input: 0.1, output: 0.2, cacheRead: 0.05, cacheWrite: 0.05 } } }),
+		0.4,
+		"entryCost falls back to cost components when cost.total is missing",
+	);
+
+	// Extension integration: subagent completion bills child ledger as usage entries; repeat/resume is delta-only
+	const costHandlers = new Map();
+	const costEvents = new Map();
+	const costLedger = [];
+	const appendedUsage = [];
+	const costPi = {
+		on(name, fn) {
+			if (!costHandlers.has(name)) costHandlers.set(name, []);
+			costHandlers.get(name).push(fn);
+		},
+		events: {
+			on(channel, fn) {
+				if (!costEvents.has(channel)) costEvents.set(channel, []);
+				costEvents.get(channel).push(fn);
+			},
+		},
+		registerCommand() {},
+		registerToolRenderer() {},
+		appendUsage(record) {
+			appendedUsage.push(record);
+			costLedger.push({
+				type: "usage",
+				kind: record.kind,
+				provider: record.provider,
+				model: record.model,
+				usage: record.usage,
+				note: record.note,
+				timestamp: new Date().toISOString(),
+			});
+		},
+	};
+	const previousAgentDirEnv = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = costAgentDir;
+	const costExt = (await loadMod("pi/extensions/subagent-controls/index.ts")).default;
+	costExt(costPi);
+	const costCwd = join(costTmp, "cost-project");
+	mkdirSync(costCwd, { recursive: true });
+	const costUiMutations = [];
+	const costUi = {
+		theme: { fg: (_color, text) => text, bold: (text) => text, getBgAnsi: () => "" },
+		notify: () => {},
+		setStatus: (...args) => costUiMutations.push(["status", args[0]]),
+		setWidget: (...args) => costUiMutations.push(["widget", args[0]]),
+	};
+	const makeCostCtx = (sessionIdValue, ledgerRef, header = {}, mode = "tui", hasUI = true) => ({
+		cwd: costCwd,
+		mode,
+		hasUI,
+		ui: costUi,
+		sessionManager: {
+			getSessionId: () => sessionIdValue,
+			getEntries: () => ledgerRef,
+			getHeader: () => ({ type: "session", ...header }),
+		},
+	});
+	const readCostState = () => JSON.parse(readFileSync(join(costAgentDir, "state", "cost-guard.json"), "utf8"));
+	const costCtx = makeCostCtx("cost-session", costLedger);
+	costLedger.push(
+		{ type: "message", message: { role: "assistant", provider: "magpie", model: "m1", usage: usageObj(0.2) }, timestamp: usageNow },
+		{ type: "usage", kind: "guardian", provider: "magpie", model: "rainyun/ds", usage: usageObj(0.1), timestamp: usageNow },
+	);
+	const emitCost = (name, event, ctx = costCtx) => {
+		for (const fn of costHandlers.get(name) ?? []) fn(event, ctx);
+	};
+	const emitSubagentEvent = (channel, payload) => {
+		for (const fn of costEvents.get(channel) ?? []) fn(payload);
+	};
+	const costRecords = [{ id: "cost-agent-1", type: "worker", status: "running", outputFile: childSession }];
+	globalThis[SERVICE_KEY] = {
+		listAgents: () => costRecords,
+		getRecord: (id) => costRecords.find((r) => r.id === id),
+		abort: () => false,
+	};
+	emitCost("session_start", { type: "session_start" });
+	costRecords[0].status = "completed";
+	emitSubagentEvent("subagents:completed", { id: "cost-agent-1", status: "completed" });
+	assert.equal(appendedUsage.length, 3, "child usage billed per provider/model");
+	assert.ok(appendedUsage.every((r) => r.kind === "subagent" && r.note === childSession));
+	assert.ok(Math.abs(appendedUsage.reduce((sum, r) => sum + r.usage.cost.total, 0) - 0.85) < 1e-9);
+	const costState1 = readCostState();
+	assert.ok(Math.abs(costState1.totalUsd - (0.2 + 0.1 + 0.85)) < 1e-9, "day total includes parent, guardian and subagent spend");
+	assert.ok(Math.abs(costState1.sessions["cost-session"].usd - 1.15) < 1e-9, "per-session contribution recorded");
+	emitSubagentEvent("subagents:completed", { id: "cost-agent-1", status: "completed" });
+	assert.equal(appendedUsage.length, 3, "repeated completion does not double bill");
+	writeFileSync(
+		childSession,
+		[...childBase, childLine({ type: "message", message: { role: "assistant", provider: "magpie", model: "m1", usage: usageObj(0.25) } })].join("\n") + "\n",
+		"utf8",
+	);
+	emitSubagentEvent("subagents:resumed", { id: "cost-agent-1", status: "completed" });
+	assert.equal(appendedUsage.length, 4, "resumed run bills only the new delta");
+	assert.ok(Math.abs(appendedUsage[3].usage.cost.total - 0.25) < 1e-9);
+
+	// message_end pending cost is notified but not persisted until the ledger holds the message
+	emitCost("agent_start", {});
+	emitCost("message_end", { message: { role: "assistant", usage: usageObj(0.5) } });
+	assert.ok(Math.abs(readCostState().totalUsd - 1.4) < 1e-9, "pending message cost is not persisted before ledger flush");
+	costLedger.push({ type: "message", message: { role: "assistant", provider: "magpie", model: "m1", usage: usageObj(0.5) }, timestamp: usageNow });
+	emitCost("agent_settled", {});
+	assert.ok(Math.abs(readCostState().totalUsd - 1.9) < 1e-9, "settled refresh persists the flushed message cost");
+
+	// A -> B -> A same-day sessions never double count
+	const ledgerB = [{ type: "message", message: { role: "assistant", provider: "magpie", model: "m1", usage: usageObj(0.3) }, timestamp: usageNow }];
+	const ctxB = makeCostCtx("session-b", ledgerB);
+	emitCost("session_start", { type: "session_start" }, ctxB);
+	emitCost("message_end", { message: { role: "assistant", usage: usageObj(0.3) } }, ctxB);
+	const stateB = readCostState();
+	assert.ok(Math.abs(stateB.sessions["cost-session"].usd - 1.9) < 1e-9, "session A contribution preserved");
+	assert.ok(Math.abs(stateB.sessions["session-b"].usd - 0.3) < 1e-9, "session B contribution recorded");
+	emitCost("session_start", { type: "session_start" }, costCtx);
+	const stateA2 = readCostState();
+	assert.ok(Math.abs(stateA2.totalUsd - (1.9 + 0.3)) < 1e-9, "resuming session A replaces its contribution instead of adding again");
+
+	// Child subagent session (parentSession = parent id) must never write the shared state file
+	const childLedger = [{ type: "message", message: { role: "assistant", provider: "magpie", model: "m1", usage: usageObj(9) }, timestamp: usageNow }];
+	const childCtx = makeCostCtx("child-session", childLedger, { parentSession: "cost-session" }, "print", false);
+	const stateBeforeChild = readFileSync(join(costAgentDir, "state", "cost-guard.json"), "utf8");
+	const mutationsBeforeChild = costUiMutations.length;
+	emitCost("session_start", { type: "session_start" }, childCtx);
+	emitCost("turn_start", {}, childCtx);
+	emitCost("agent_start", {}, childCtx);
+	emitCost("message_end", { message: { role: "assistant", usage: usageObj(9) } }, childCtx);
+	emitCost("agent_settled", {}, childCtx);
+	emitCost("session_shutdown", {}, childCtx);
+	assert.equal(readFileSync(join(costAgentDir, "state", "cost-guard.json"), "utf8"), stateBeforeChild, "child session must not touch cost-guard.json");
+	assert.equal(costUiMutations.length, mutationsBeforeChild, "child session must not touch root preview widget/status");
+	emitSubagentEvent("subagents:completed", { id: "cost-agent-1", status: "completed" });
+	assert.equal(appendedUsage.length, 4, "child session does not bill subagents");
+	// Root session is still alive after child events: its next settled refresh keeps accumulating
+	emitCost("agent_start", {}, costCtx);
+	emitCost("message_end", { message: { role: "assistant", usage: usageObj(0.2) } }, costCtx);
+	costLedger.push({ type: "message", message: { role: "assistant", provider: "magpie", model: "m1", usage: usageObj(0.2) }, timestamp: usageNow });
+	emitCost("agent_settled", {}, costCtx);
+	assert.ok(Math.abs(readCostState().sessions["cost-session"].usd - 2.1) < 1e-9, "root session keeps accounting after child events");
+
+	// Forked session (parentSession = file path) excludes inherited ledger spend from its own contribution
+	const forkLedger = [{ type: "message", message: { role: "assistant", provider: "magpie", model: "m1", usage: usageObj(1.0) }, timestamp: usageNow }];
+	const forkCtx = makeCostCtx("fork-session", forkLedger, { parentSession: "/tmp/parent-session.jsonl" });
+	emitCost("session_start", { type: "session_start" }, forkCtx);
+	assert.ok(Math.abs(readCostState().sessions["fork-session"].usd) < 1e-9, "fork inherited spend excluded");
+	forkLedger.push({ type: "message", message: { role: "assistant", provider: "magpie", model: "m1", usage: usageObj(0.4) }, timestamp: usageNow });
+	emitCost("message_end", { message: { role: "assistant", usage: usageObj(0.4) } }, forkCtx);
+	assert.ok(Math.abs(readCostState().sessions["fork-session"].usd - 0.4) < 1e-9, "fork counts only its own new spend");
+
+	// Print-mode root session (no parentSession) still bills subagents
+	const rootPrintLedger = [];
+	const rootPrintCtx = makeCostCtx("print-root", rootPrintLedger, {}, "print", false);
+	emitCost("session_start", { type: "session_start" }, rootPrintCtx);
+	writeFileSync(childSession, [...childBase].join("\n") + "\n", "utf8");
+	costRecords[0].status = "running";
+	costRecords[0].status = "completed";
+	emitSubagentEvent("subagents:completed", { id: "cost-agent-1", status: "completed" });
+	assert.ok(appendedUsage.length > 4, "non-TUI root session still bills subagent usage");
+
+	emitCost("session_shutdown", {}, rootPrintCtx);
+	if (previousAgentDirEnv === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = previousAgentDirEnv;
+	rmSync(costTmp, { recursive: true, force: true });
 
 console.log("all subagent-controls assertions passed");
 JS

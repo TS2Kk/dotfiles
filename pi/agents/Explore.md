@@ -24,28 +24,44 @@ permission:
     "sha256sum *": allow
     "rg *": allow
     "rg *--pre*": deny
-    "fd *": allow
-    "fd *-x*": deny
-    "fd *-X*": deny
-    "fd *--exec*": deny
+    "find *": allow
+    "find *-exec*": deny
+    "find *-execdir*": deny
+    "find *-ok*": deny
+    "find *-okdir*": deny
+    "find *-delete*": deny
+    "find *-fprint*": deny
+    "find *-fls*": deny
     "git status": allow
     "git status *": allow
     "git diff": allow
     "git diff *": allow
     "git diff *--output*": deny
+    "git diff *--ext*": deny
+    "git diff *--text*": deny
     "git log": allow
     "git log *": allow
     "git log *--output*": deny
+    "git log *--ext*": deny
+    "git log *--text*": deny
     "git show": allow
     "git show *": allow
     "git show *--output*": deny
+    "git show *--ext*": deny
+    "git show *--text*": deny
     "git blame *": allow
     "git rev-parse *": allow
     "git branch": allow
-    "git branch --list*": allow
-    "git branch -a*": allow
-    "git branch -r*": allow
-    "git branch -v*": allow
+    "git branch --list": allow
+    "git branch --list *": allow
+    "git branch -a": allow
+    "git branch -r": allow
+    "git branch -v": allow
+    "git branch -vv": allow
+    "git branch -av": allow
+    "git branch -rv": allow
+    "git branch -avv": allow
+    "git branch -rvv": allow
     "git branch --show-current": allow
     "readelf *": allow
     "objdump *": allow
