@@ -72,7 +72,16 @@
     "~/.config/thunderbird/*",
     "~/.local/share/keyrings/*",
     "~/.aws/*",
-    "~/.kube/*"
+    "~/.kube/*",
+    "~/.mozilla/*",
+    "~/.config/google-chrome/*",
+    "~/.config/chromium/*",
+    "~/.config/BraveSoftware/*",
+    "~/.pi/telegram/*",
+    "~/.pi/agent/memory/*",
+    "~/.pi/agent/state/*",
+    "~/.netrc",
+    "~/.git-credentials"
   ],
   "permissionPathAllowExceptions": [
     "*.env.example",

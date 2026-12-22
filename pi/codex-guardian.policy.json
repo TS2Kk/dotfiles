@@ -53,6 +53,12 @@
     },
     {
       "pattern": ["git", ["fetch", "pull", "ls-remote"]],
+      "matchAnyArg": ["--upl*", "--exec*", "--receive*"],
+      "decision": "deny",
+      "justification": "git fetch/pull/ls-remote helper-execution flags (--upload-pack/--exec/--receive-pack) are blocked by static execpolicy."
+    },
+    {
+      "pattern": ["git", ["fetch", "pull", "ls-remote"]],
       "decision": "allow-net",
       "scope": "sandbox",
       "justification": "Read/sync remote git refs inside the filesystem-isolated sandbox."

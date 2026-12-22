@@ -91,6 +91,15 @@ assert.ok(tgCfg.rules.length >= 8, "telegram policy rules loaded");
 assert.equal(evaluateExecPolicy("git fetch origin", localCfg.rules, "sandbox")?.decision, "allow-net");
 assert.equal(evaluateExecPolicy("git -C /tmp/repo fetch origin", localCfg.rules, "sandbox")?.decision, "allow-net");
 assert.equal(evaluateExecPolicy("npm view react version", localCfg.rules, "sandbox")?.decision, "allow-net");
+// git fetch/pull/ls-remote helper-execution flags MUST be denied, not statically allowed
+assert.equal(evaluateExecPolicy("git fetch --upload-pack=sh origin", localCfg.rules, "sandbox")?.decision, "deny");
+assert.equal(evaluateExecPolicy("git fetch --upload-pack sh origin", localCfg.rules, "sandbox")?.decision, "deny");
+assert.equal(evaluateExecPolicy("git pull --exec=evil origin", localCfg.rules, "sandbox")?.decision, "deny");
+assert.equal(evaluateExecPolicy("git ls-remote --receive-pack=evil origin", localCfg.rules, "sandbox")?.decision, "deny");
+assert.equal(evaluateExecPolicy("git -C /tmp/repo fetch --upload-pack=evil origin", localCfg.rules, "sandbox")?.decision, "deny");
+assert.equal(evaluateExecPolicy("git fetch --upload=sh origin", localCfg.rules, "sandbox")?.decision, "deny");
+assert.equal(evaluateExecPolicy("git fetch --upload-p sh origin", localCfg.rules, "sandbox")?.decision, "deny");
+assert.equal(evaluateExecPolicy("git fetch --upl=sh origin", localCfg.rules, "sandbox")?.decision, "deny");
 // Destructive root/home/traversal targets MUST be denied
 assert.equal(evaluateExecPolicy("rm -fr /", localCfg.rules, "sandbox")?.decision, "deny");
 assert.equal(evaluateExecPolicy("rm -r -f /*", localCfg.rules, "sandbox")?.decision, "deny");
@@ -842,6 +851,24 @@ for (const relCfg of [
 	for (const p of sensitive.permissionPathDeny) {
 		assert.equal(cfg.permission?.path?.[p], "deny", `${relCfg} denies ${p}`);
 	}
+	for (const dir of sensitive.secretDirs) {
+		const key = `~/${dir}/*`;
+		assert.equal(cfg.permission?.path?.[key], "deny", `${relCfg} denies secret dir ${key}`);
+	}
+	for (const file of sensitive.secretFiles) {
+		const key = `~/${file}`;
+		assert.equal(cfg.permission?.path?.[key], "deny", `${relCfg} denies secret file ${key}`);
+	}
+	const expectedDeny = new Set([
+		...sensitive.permissionPathDeny,
+		...sensitive.secretDirs.map((dir) => `~/${dir}/*`),
+		...sensitive.secretFiles.map((file) => `~/${file}`),
+	]);
+	for (const [key, val] of Object.entries(cfg.permission?.path ?? {})) {
+		if (val === "deny") {
+			assert.ok(expectedDeny.has(key), `${relCfg} deny key ${key} is registered in sensitive-paths.json`);
+		}
+	}
 	for (const p of sensitive.permissionPathAllowExceptions) {
 		assert.equal(cfg.permission?.path?.[p], "allow", `${relCfg} allows template ${p}`);
 	}
@@ -893,6 +920,15 @@ assert.equal(tgPerm.permission.bash["rg *--pre*"], "deny", "telegram permission-
 assert.equal(tgPerm.permission.bash["git log *--output*"], "deny", "telegram permission-system blocks git log --output");
 assert.equal(tgPerm.permission.bash["git diff *--output*"], "deny", "telegram permission-system blocks git diff --output");
 assert.equal(tgPerm.permission.bash["git show *--output*"], "deny", "telegram permission-system blocks git show --output");
+
+const repoSettings = JSON.parse(readFileSync(join(root, "pi/settings.json"), "utf8"));
+const enabledModels = new Set(repoSettings.enabledModels ?? []);
+for (const relAgent of ["pi/agents/Explore.md", "pi/agents/worker.md", "pi/agents/reviewer.md"]) {
+	const raw = readFileSync(join(root, relAgent), "utf8");
+	const modelMatch = /^model:\s*(\S+)\s*$/m.exec(raw);
+	assert.ok(modelMatch, `${relAgent} declares a model`);
+	assert.ok(enabledModels.has(modelMatch[1]), `${relAgent} model ${modelMatch[1]} is listed in settings.json enabledModels`);
+}
 
 for (const relAgent of ["pi/agents/Explore.md", "pi/agents/reviewer.md"]) {
 	const raw = readFileSync(join(root, relAgent), "utf8");

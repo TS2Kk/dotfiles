@@ -51,7 +51,16 @@
       "~/.config/thunderbird/*": "deny",
       "~/.local/share/keyrings/*": "deny",
       "~/.aws/*": "deny",
-      "~/.kube/*": "deny"
+      "~/.kube/*": "deny",
+      "~/.mozilla/*": "deny",
+      "~/.config/google-chrome/*": "deny",
+      "~/.config/chromium/*": "deny",
+      "~/.config/BraveSoftware/*": "deny",
+      "~/.pi/agent/memory/*": "deny",
+      "~/.pi/agent/state/*": "deny",
+      "~/.pi/telegram/*": "deny",
+      "~/.netrc": "deny",
+      "~/.git-credentials": "deny"
     },
     "external_directory": {
       "*": "ask"
