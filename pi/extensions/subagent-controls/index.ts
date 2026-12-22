@@ -10,6 +10,7 @@ import {
 import { atomicWriteFile, loadControlsConfig, resolveAgentDir } from "./config.ts";
 import {
 	type AgentToolDetailsLike,
+	captureSubagentsService,
 	createSubagentToolRenderers,
 	SubagentPreviewController,
 } from "./preview.ts";
@@ -159,13 +160,13 @@ export default function subagentControlsExtension(pi: ExtensionAPI): void {
 	}
 
 	// ---- Session & subagent lifecycle hooks ----
+	// Pi 1.11.0 emits `session_start` for new/resume/fork/reload/switch; there is no `session_switch` event.
 	pi.on("session_start", (_event: unknown, ctx: ExtensionContext) => {
 		reloadControlsConfig();
-		preview.attachContext(ctx);
-	});
-
-	pi.on("session_switch", (_event: unknown, ctx: ExtensionContext) => {
-		reloadControlsConfig();
+		// Root TUI sessions refresh the captured service (e.g. after /reload); child
+		// sessions run in `print` mode without a UI and must not replace the parent's.
+		if (ctx?.mode === "tui" && ctx.hasUI) captureSubagentsService(true);
+		else captureSubagentsService();
 		preview.attachContext(ctx);
 	});
 

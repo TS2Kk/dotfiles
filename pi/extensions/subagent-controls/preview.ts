@@ -2,7 +2,6 @@ import fs from "node:fs";
 import type {
 	ExtensionContext,
 	Theme,
-	ThemeBg,
 	ThemeColor,
 	ToolRenderContext,
 	ToolRenderers,
@@ -85,7 +84,7 @@ interface TranscriptCacheEntry {
 
 const transcriptCache = new Map<string, TranscriptCacheEntry>();
 
-export function getSubagentsService(): SubagentsServiceLike | undefined {
+function readGlobalSubagentsService(): SubagentsServiceLike | undefined {
 	const raw = (globalThis as Record<symbol, unknown>)[SUBAGENTS_SERVICE_KEY];
 	if (!raw || typeof raw !== "object") return undefined;
 	const svc = raw as Partial<SubagentsServiceLike>;
@@ -93,6 +92,24 @@ export function getSubagentsService(): SubagentsServiceLike | undefined {
 		return undefined;
 	}
 	return svc as SubagentsServiceLike;
+}
+
+// Subagent child sessions load extensions in the same process (including `@gotgenes/pi-subagents`),
+// whose factory republishes the global service symbol and overwrites the parent session's manager.
+// Capture the parent service at root session start and keep using it for the lifetime of this
+// extension instance so child sessions cannot make the parent lose its own records.
+let capturedSubagentsService: SubagentsServiceLike | undefined;
+
+export function captureSubagentsService(force = false): SubagentsServiceLike | undefined {
+	if (force || !capturedSubagentsService) {
+		const svc = readGlobalSubagentsService();
+		if (svc) capturedSubagentsService = svc;
+	}
+	return capturedSubagentsService;
+}
+
+export function getSubagentsService(): SubagentsServiceLike | undefined {
+	return capturedSubagentsService ?? readGlobalSubagentsService();
 }
 
 export function formatDuration(ms: number): string {
@@ -139,24 +156,6 @@ function phaseRailColor(phase: RunPhase): ThemeColor {
 	if (phase === "warning") return "warning";
 	if (phase === "success") return "success";
 	return "accent";
-}
-
-function phaseBgKey(phase: RunPhase): ThemeBg {
-	if (phase === "error") return "toolErrorBg";
-	if (phase === "running" || phase === "queued" || phase === "pending") return "toolPendingBg";
-	return "toolSuccessBg";
-}
-
-function safeBgAnsi(theme: Theme, key: ThemeBg): string {
-	return typeof theme.getBgAnsi === "function" ? theme.getBgAnsi(key) : "";
-}
-
-function paintBgLine(line: string, targetWidth: number, bgAnsi: string): string {
-	const clipped = truncateToWidth(line, targetWidth, "…");
-	const pad = " ".repeat(Math.max(0, targetWidth - visibleWidth(clipped)));
-	const full = `${clipped}${pad}`;
-	if (!bgAnsi) return full;
-	return `${bgAnsi}${full.replace(/\x1b\[(?:0|49)?m/g, (reset) => `${reset}${bgAnsi}`)}\x1b[49m`;
 }
 
 // Untrusted text (transcript tool args, model output, subagent results) is rendered into the
@@ -384,7 +383,7 @@ function renderStepContent(
 	const styledTarget = safeTarget
 		? ` ${theme.fg(step.status === "running" ? "syntaxVariable" : "dim", safeTarget)}`
 		: "";
-	return truncateToWidth(`  ${stepIcon} ${styledName}${styledTarget}`, maxWidth, "…");
+	return truncateToWidth(`${stepIcon} ${styledName}${styledTarget}`, maxWidth, "…");
 }
 
 interface ActiveToolCallEntry {
@@ -415,6 +414,7 @@ export class SubagentPreviewController {
 	private lastUiRef: unknown;
 	private widgetTui: TUI | undefined;
 	private widgetRegistered = false;
+	private widgetNeedsRemount = false;
 	private selfUpdatingWidget = false;
 	private reclaimScheduled = false;
 	private widgetTimer: ReturnType<typeof setInterval> | undefined;
@@ -424,6 +424,17 @@ export class SubagentPreviewController {
 	private readonly activeForegroundCalls = new Map<string, ActiveToolCallEntry>();
 	private readonly settledForegroundCalls = new Map<string, ActiveToolCallEntry>();
 	private readonly latestUpdatesByAgentId = new Map<string, string>();
+	private readonly eventStatusByAgentId = new Map<
+		string,
+		{
+			status: string;
+			result?: string;
+			error?: string;
+			completedAt: number;
+			toolUses?: number;
+			turnBudget?: SubagentTurnBudget;
+		}
+	>();
 	private readonly finishedTurnAge = new Map<string, number>();
 	private readonly cardInvalidators = new Set<() => void>();
 
@@ -439,6 +450,7 @@ export class SubagentPreviewController {
 	 */
 	attachContext(ctx: ExtensionContext | undefined): void {
 		if (!ctx) return;
+		captureSubagentsService();
 		const uiChanged = this.lastUiRef !== undefined && ctx.ui !== this.lastUiRef;
 		if (uiChanged) {
 			this.clearWidgetAndStatus();
@@ -454,6 +466,7 @@ export class SubagentPreviewController {
 		this.activeForegroundCalls.clear();
 		this.settledForegroundCalls.clear();
 		this.latestUpdatesByAgentId.clear();
+		this.eventStatusByAgentId.clear();
 		this.finishedTurnAge.clear();
 		this.cardInvalidators.clear();
 		this.activeCtx = undefined;
@@ -593,13 +606,46 @@ export class SubagentPreviewController {
 
 	onSubagentEvent(channel: string, payload: unknown): void {
 		if (payload && typeof payload === "object") {
-			const p = payload as { id?: unknown; message?: unknown };
+			const p = payload as {
+				id?: unknown;
+				message?: unknown;
+				status?: unknown;
+				result?: unknown;
+				error?: unknown;
+				toolUses?: unknown;
+				turnBudget?: unknown;
+			};
 			if (typeof p.id === "string") {
 				if (channel === "subagents:started" || channel === "subagents:resuming") {
 					this.finishedTurnAge.delete(p.id);
+					this.eventStatusByAgentId.delete(p.id);
 				}
 				if (channel === "subagents:update" && typeof p.message === "string") {
 					this.latestUpdatesByAgentId.set(p.id, cleanSingleLine(p.message, 120));
+				}
+				if (
+					channel === "subagents:completed" ||
+					channel === "subagents:failed" ||
+					channel === "subagents:resumed"
+				) {
+					const status =
+						typeof p.status === "string" && p.status
+							? p.status
+							: channel === "subagents:failed"
+								? "error"
+								: "completed";
+					const turnBudget =
+						p.turnBudget && typeof p.turnBudget === "object"
+							? (p.turnBudget as SubagentTurnBudget)
+							: undefined;
+					this.eventStatusByAgentId.set(p.id, {
+						status,
+						result: typeof p.result === "string" ? p.result : undefined,
+						error: typeof p.error === "string" ? p.error : undefined,
+						completedAt: Date.now(),
+						toolUses: typeof p.toolUses === "number" ? p.toolUses : undefined,
+						turnBudget,
+					});
 				}
 			}
 		}
@@ -612,6 +658,20 @@ export class SubagentPreviewController {
 	getLatestUpdate(agentId: string | undefined): string | undefined {
 		if (!agentId) return undefined;
 		return this.latestUpdatesByAgentId.get(agentId);
+	}
+
+	getEventStatus(agentId: string | undefined):
+		| {
+				status: string;
+				result?: string;
+				error?: string;
+				completedAt: number;
+				toolUses?: number;
+				turnBudget?: SubagentTurnBudget;
+		  }
+		| undefined {
+		if (!agentId) return undefined;
+		return this.eventStatusByAgentId.get(agentId);
 	}
 
 	private shouldShowFinished(key: string, status: string): boolean {
@@ -835,8 +895,8 @@ export class SubagentPreviewController {
 	}
 
 	/**
-	 * Sleek 1-line split status strip above BoxedEditor (GitHub Dark `userMessageBg` surface +
-	 * crisp left accent rail `▎`), replacing `@gotgenes/pi-subagents`'s multi-line ASCII tree.
+	 * Strictly 1-line split status strip above BoxedEditor, matching the Guardian entry's thin
+	 * `│` accent rail and GitHub Dark typography (no filled OpenCode-style card background).
 	 */
 	renderAgentsWidgetLines(width: number, theme: Theme): string[] {
 		const cfg = this.getConfig();
@@ -847,10 +907,10 @@ export class SubagentPreviewController {
 		const { running, queued, finished } = this.selectWidgetSnapshots(snapshots, cfg);
 		if (running.length === 0 && queued.length === 0 && finished.length === 0) return [];
 
-		const safeW = Math.max(24, width);
+		const safeW = Math.max(1, width);
 		const margin = safeW >= 30 ? " " : "";
-		const barWidth = Math.max(20, safeW - margin.length * 2);
-		const innerWidth = Math.max(12, barWidth - 3); // "▎ " + content + " "
+		const barWidth = Math.max(1, safeW - margin.length * 2);
+		const innerWidth = Math.max(1, barWidth - 2); // "│ " + content
 		const spinner = SPINNER_FRAMES[this.spinnerFrame % SPINNER_FRAMES.length];
 
 		let railColor: ThemeColor = "accent";
@@ -928,8 +988,7 @@ export class SubagentPreviewController {
 
 		const right = rightParts.length > 0 ? theme.fg("dim", rightParts.join(" · ")) : "";
 		const content = renderSplitRow(left, right, innerWidth);
-		const bgAnsi = safeBgAnsi(theme, "userMessageBg");
-		const bar = paintBgLine(`${theme.fg(railColor, "▎")} ${content}`, barWidth, bgAnsi);
+		const bar = truncateToWidth(`${theme.fg(railColor, "│")} ${content}`, barWidth, "…");
 		return [`${margin}${bar}${margin}`];
 	}
 
@@ -955,6 +1014,7 @@ export class SubagentPreviewController {
 			}
 		}
 		this.widgetRegistered = false;
+		this.widgetNeedsRemount = false;
 		this.widgetTui = undefined;
 		this.lastStatusText = undefined;
 	}
@@ -988,7 +1048,7 @@ export class SubagentPreviewController {
 
 		// Mount or update the strictly 1-line `"agents"` status bar above the editor
 		if (shouldShowWidget) {
-			if (!this.widgetRegistered) {
+			if (!this.widgetRegistered || this.widgetNeedsRemount) {
 				this.selfUpdatingWidget = true;
 				try {
 					ctx.ui.setWidget(
@@ -997,7 +1057,11 @@ export class SubagentPreviewController {
 							this.widgetTui = tui;
 							const comp: Component & { dispose?: () => void } = {
 								render: (width: number) => this.renderAgentsWidgetLines(width, theme),
-								invalidate: () => {},
+								invalidate: () => {
+									// Theme changed: rebuild the factory so it captures the fresh theme.
+									this.widgetNeedsRemount = true;
+									this.scheduleRefresh();
+								},
 								dispose: () => {
 									// If `@gotgenes/pi-subagents` overwrote `"agents"`, reclaim it on the next microtask.
 									if (!this.selfUpdatingWidget) {
@@ -1012,6 +1076,7 @@ export class SubagentPreviewController {
 						{ placement: "aboveEditor" },
 					);
 					this.widgetRegistered = true;
+					this.widgetNeedsRemount = false;
 				} finally {
 					this.selfUpdatingWidget = false;
 				}
@@ -1026,6 +1091,7 @@ export class SubagentPreviewController {
 				this.selfUpdatingWidget = false;
 			}
 			this.widgetRegistered = false;
+			this.widgetNeedsRemount = false;
 			this.widgetTui = undefined;
 		}
 
@@ -1081,15 +1147,13 @@ function stopCardTimer(state: CardRowState): void {
 }
 
 /**
- * Harmonious GitHub-Dark left-accent card for inline `subagent` tool calls.
- * - Elevated subtle tool surface (`toolPendingBg` / `toolSuccessBg` / `toolErrorBg`) matching `rich-tool-render.ts`
- * - Single semantic left accent rail `▎` (zero heavy 4-sided box clutter!)
- * - Distinct role accent color, aligned tool timeline (`✓`/`⠋`/`✗`), hairline `#21262d` divider,
- *   multi-line conclusion preview, and left-click or `Ctrl+O` expansion.
+ * Inline `subagent` tool entry matching the Guardian decision entry visual language:
+ * a compact chevron header (`▸ ✔ 完成 [reviewer·bg] ...`) plus thin `│` accent detail lines.
+ * No filled card background or box borders.
  */
 class SubagentTimelineView implements Component {
 	private readonly state: CardRowState;
-	private readonly theme: Theme;
+	private theme: Theme;
 	private readonly controller: SubagentPreviewController;
 	private readonly getConfig: () => SubagentControlsConfig;
 	private localExpanded: boolean | undefined;
@@ -1109,6 +1173,10 @@ class SubagentTimelineView implements Component {
 
 	invalidate(): void {
 		// Live state is computed fresh on render so background polling stays in sync.
+	}
+
+	updateTheme(theme: Theme): void {
+		this.theme = theme;
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -1176,10 +1244,13 @@ class SubagentTimelineView implements Component {
 			description,
 			!details?.agentId,
 		);
+		const eventStatus = this.controller.getEventStatus(record?.id ?? details?.agentId);
 
-		const effectiveStatus = record?.status ?? details?.status;
+		const effectiveStatus = record?.status ?? eventStatus?.status ?? details?.status;
 		const wrappedUp =
-			(record?.turnBudget?.phase === "warned" || details?.turnBudget?.phase === "warned") &&
+			(record?.turnBudget?.phase === "warned" ||
+				eventStatus?.turnBudget?.phase === "warned" ||
+				details?.turnBudget?.phase === "warned") &&
 			effectiveStatus === "completed";
 
 		let phase: RunPhase;
@@ -1219,15 +1290,22 @@ class SubagentTimelineView implements Component {
 			thinkingFromTag ||
 			(typeof args.thinking === "string" && args.thinking.trim() ? args.thinking.trim() : configured.thinking);
 
-		const toolUses = Math.max(record?.toolUses ?? 0, details?.toolUses ?? 0, steps.length);
+		const toolUses = Math.max(
+			record?.toolUses ?? 0,
+			eventStatus?.toolUses ?? 0,
+			details?.toolUses ?? 0,
+			steps.length,
+		);
 		const tokens = details?.tokens || formatTokenCount(record?.lifetimeUsage) || undefined;
-		const turnBudget = record?.turnBudget ?? details?.turnBudget;
+		const turnBudget = record?.turnBudget ?? eventStatus?.turnBudget ?? details?.turnBudget;
 
 		const startedAt = record?.startedAt ?? this.state.startedAt;
-		const completedAt = record?.completedAt ?? this.state.endedAt;
+		const completedAt = record?.completedAt ?? eventStatus?.completedAt ?? this.state.endedAt;
 		let elapsedMs: number | undefined;
 		if (record) {
 			elapsedMs = (record.completedAt ?? Date.now()) - record.startedAt;
+		} else if (!view.isPartial && eventStatus?.completedAt && startedAt !== undefined) {
+			elapsedMs = eventStatus.completedAt - startedAt;
 		} else if (!view.isPartial && details?.durationMs && details.durationMs > 0) {
 			elapsedMs = details.durationMs;
 		} else if (!view.isPartial && view.durationMs !== undefined) {
@@ -1239,6 +1317,7 @@ class SubagentTimelineView implements Component {
 		const rawResultText = extractResultText(this.state.result?.content);
 		const resultBody =
 			record?.result?.trim() ||
+			eventStatus?.result?.trim() ||
 			(details?.status !== "background" && !view.isPartial ? extractBodyFromToolResultText(rawResultText) : "");
 
 		const activity =
@@ -1269,8 +1348,11 @@ class SubagentTimelineView implements Component {
 			outputFile: record?.outputFile,
 			resultBody: sanitizeTerminalText(resultBody).replace(/\r\n?/g, "\n"),
 			errorText:
-				record?.error || details?.error
-					? sanitizeTerminalText(record?.error ?? details?.error ?? "").replace(/\r\n?/g, "\n")
+				record?.error || eventStatus?.error || details?.error
+					? sanitizeTerminalText(record?.error ?? eventStatus?.error ?? details?.error ?? "").replace(
+							/\r\n?/g,
+							"\n",
+						)
 					: undefined,
 			wrappedUp,
 		};
@@ -1288,13 +1370,12 @@ class SubagentTimelineView implements Component {
 
 		const padCount = Math.max(0, Math.min(view.outputPad, Math.floor((width - 10) / 2)));
 		const margin = " ".repeat(padCount);
-		const cardWidth = Math.max(14, width - padCount * 2);
-		const contentWidth = Math.max(10, cardWidth - 3); // "▎ " + content + " "
-
-		const rail = theme.fg(phaseRailColor(info.phase), "▎");
-		const bgAnsi = safeBgAnsi(theme, phaseBgKey(info.phase));
+		const contentWidth = Math.max(10, width - padCount);
+		const railColor = phaseRailColor(info.phase);
+		const detailPrefix = `   ${theme.fg(railColor, "│")} `;
+		const detailWidth = Math.max(8, contentWidth - 5);
 		const pushRow = (rows: string[], content: string) => {
-			rows.push(`${margin}${paintBgLine(`${rail} ${content}`, cardWidth, bgAnsi)}${margin}`);
+			rows.push(`${margin}${detailPrefix}${truncateToWidth(content, detailWidth, "…")}`);
 		};
 
 		const frameIdx =
@@ -1314,14 +1395,30 @@ class SubagentTimelineView implements Component {
 							? theme.fg("warning", "⚠")
 							: theme.fg("success", "✔");
 
+		const phaseLabel =
+			info.phase === "running"
+				? "运行中"
+				: info.phase === "queued"
+					? "排队"
+					: info.phase === "pending"
+						? "准备"
+						: info.phase === "error"
+							? "失败"
+							: info.phase === "warning"
+								? "已中止"
+								: "完成";
+
 		const flags: string[] = [];
 		if (info.isBackground) flags.push("bg");
 		if (info.worktree) flags.push("wt");
-		const flagText = flags.length > 0 ? ` ${theme.fg("dim", `[${flags.join("·")}]`)}` : "";
-
+		const roleText =
+			theme.fg(roleColor(info.subagentType), info.displayName) +
+			(flags.length > 0 ? theme.fg("dim", `·${flags.join("·")}`) : "");
+		const chevron = theme.fg("dim", expanded ? "▾" : "▸");
+		const statusBadge = theme.bold(theme.fg(railColor, `${headIcon} ${phaseLabel}`));
 		const titleLeft =
-			`${headIcon} ${theme.bold(theme.fg(roleColor(info.subagentType), info.displayName))}${flagText}` +
-			(info.description ? `  ${theme.fg("text", info.description)}` : "");
+			` ${chevron} ${statusBadge} ${theme.fg("dim", "[")}${roleText}${theme.fg("dim", "]")}` +
+			(info.description ? ` ${theme.fg("text", info.description)}` : "");
 
 		const rightMetaParts: string[] = [];
 		const isSettled = info.phase === "success" || info.phase === "warning" || info.phase === "error";
@@ -1335,7 +1432,7 @@ class SubagentTimelineView implements Component {
 		const rightMeta = rightMetaParts.length > 0 ? theme.fg("dim", rightMetaParts.join(" · ")) : "";
 
 		const rows: string[] = [];
-		pushRow(rows, renderSplitRow(titleLeft, rightMeta, contentWidth));
+		rows.push(`${margin}${truncateToWidth(renderSplitRow(titleLeft, rightMeta, contentWidth), contentWidth, "…")}`);
 
 		// Minimal 2-line style (when user explicitly selects `minimal`)
 		if (cfg.previewStyle === "minimal" && !expanded) {
@@ -1344,9 +1441,9 @@ class SubagentTimelineView implements Component {
 				const liveLine = latestStep
 					? `${latestStep.name}${latestStep.target ? ` ${latestStep.target}` : ""}`
 					: (info.activity ?? "thinking…");
-				pushRow(rows, truncateToWidth(`  ${theme.fg("muted", liveLine)}`, contentWidth, "…"));
+				pushRow(rows, truncateToWidth(`${theme.fg("muted", liveLine)}`, detailWidth, "…"));
 			} else if (info.errorText) {
-				pushRow(rows, truncateToWidth(`  ${theme.fg("error", cleanSingleLine(info.errorText, 90))}`, contentWidth, "…"));
+				pushRow(rows, truncateToWidth(`${theme.fg("error", cleanSingleLine(info.errorText, 90))}`, detailWidth, "…"));
 			} else {
 				const summary = info.resultBody
 					? cleanSingleLine(info.resultBody, 84)
@@ -1360,7 +1457,7 @@ class SubagentTimelineView implements Component {
 					renderSplitRow(
 						`  ${theme.fg("muted", summary)}`,
 						theme.fg("dim", view.expandHint),
-						contentWidth,
+						detailWidth,
 					),
 				);
 			}
@@ -1370,7 +1467,7 @@ class SubagentTimelineView implements Component {
 		// Task prompt context line (clean muted subtitle)
 		const promptLine = info.prompt ? cleanSingleLine(info.prompt, 96) : "";
 		if (promptLine && promptLine !== info.description.trim()) {
-			pushRow(rows, truncateToWidth(`  ${theme.fg("muted", promptLine)}`, contentWidth, "…"));
+			pushRow(rows, truncateToWidth(`${theme.fg("muted", promptLine)}`, detailWidth, "…"));
 		}
 
 		if (!isSettled) {
@@ -1383,7 +1480,7 @@ class SubagentTimelineView implements Component {
 				);
 			}
 			for (const step of visibleSteps) {
-				pushRow(rows, renderStepContent(step, spinner, contentWidth, theme));
+				pushRow(rows, renderStepContent(step, spinner, detailWidth, theme));
 			}
 
 			const hasRunningStep = visibleSteps.some((s) => s.status === "running");
@@ -1394,13 +1491,13 @@ class SubagentTimelineView implements Component {
 				const liveMsg = info.activity || "thinking…";
 				pushRow(
 					rows,
-					truncateToWidth(`  ${theme.fg("dim", "·")} ${theme.fg("muted", liveMsg)}`, contentWidth, "…"),
+					truncateToWidth(`${theme.fg("dim", "·")} ${theme.fg("muted", liveMsg)}`, detailWidth, "…"),
 				);
 			}
 			if (info.latestUpdate) {
 				pushRow(
 					rows,
-					truncateToWidth(`  ${theme.fg("accent", "✦")} ${theme.fg("text", info.latestUpdate)}`, contentWidth, "…"),
+					truncateToWidth(`${theme.fg("accent", "✦")} ${theme.fg("text", info.latestUpdate)}`, detailWidth, "…"),
 				);
 			}
 			return rows;
@@ -1416,12 +1513,12 @@ class SubagentTimelineView implements Component {
 				);
 			}
 			for (const step of settledSteps) {
-				pushRow(rows, renderStepContent(step, spinner, contentWidth, theme));
+				pushRow(rows, renderStepContent(step, spinner, detailWidth, theme));
 			}
 
 			const hasBody = Boolean(info.errorText || info.resultBody);
 			if (settledSteps.length > 0 && hasBody) {
-				const ruleLen = Math.max(8, contentWidth - 2);
+				const ruleLen = Math.max(8, detailWidth - 2);
 				pushRow(rows, `  ${theme.fg("borderMuted", "─".repeat(ruleLen))}`);
 			}
 
@@ -1433,7 +1530,7 @@ class SubagentTimelineView implements Component {
 					.filter((l) => l.length > 0)
 					.slice(0, RESULT_SETTLED_PREVIEW_LINES);
 				for (const line of errLines) {
-					pushRow(rows, truncateToWidth(`  ${theme.fg("error", line)}`, contentWidth, "…"));
+					pushRow(rows, truncateToWidth(`${theme.fg("error", line)}`, detailWidth, "…"));
 				}
 			} else if (info.resultBody) {
 				const bodyLines = info.resultBody
@@ -1445,15 +1542,15 @@ class SubagentTimelineView implements Component {
 				const hasMore = bodyLines.length > preview.length || info.steps.length > settledSteps.length;
 				preview.forEach((line, idx) => {
 					const isLast = idx === preview.length - 1;
-					const textLine = `  ${theme.fg("toolOutput", line.trim())}`;
+					const textLine = `${theme.fg("toolOutput", line.trim())}`;
 					if (isLast && hasMore) {
-						pushRow(rows, renderSplitRow(textLine, theme.fg("dim", view.expandHint), contentWidth));
+						pushRow(rows, renderSplitRow(textLine, theme.fg("dim", view.expandHint), detailWidth));
 					} else {
-						pushRow(rows, truncateToWidth(textLine, contentWidth, "…"));
+						pushRow(rows, truncateToWidth(textLine, detailWidth, "…"));
 					}
 				});
 				if (preview.length === 0) {
-					pushRow(rows, `  ${theme.fg("dim", "已完成")}`);
+					pushRow(rows, `${theme.fg("dim", "已完成")}`);
 				}
 			} else {
 				const fallback = info.wrappedUp
@@ -1461,7 +1558,7 @@ class SubagentTimelineView implements Component {
 					: info.phase === "warning"
 						? "已中止"
 						: "已完成";
-				pushRow(rows, `  ${theme.fg("dim", fallback)}`);
+				pushRow(rows, `${theme.fg("dim", fallback)}`);
 			}
 			return rows;
 		}
@@ -1474,32 +1571,32 @@ class SubagentTimelineView implements Component {
 			info.agentId ? `id:${info.agentId.slice(0, 8)}` : "",
 		].filter(Boolean);
 		if (detailMeta.length > 0) {
-			pushRow(rows, truncateToWidth(`  ${theme.fg("dim", detailMeta.join(" · "))}`, contentWidth, "…"));
+			pushRow(rows, theme.fg("dim", detailMeta.join(" · ")));
 		}
 		if (info.steps.length > 0) {
 			for (const step of info.steps.slice(-TIMELINE_EXPANDED_TOOLS)) {
-				pushRow(rows, renderStepContent(step, spinner, contentWidth, theme));
+				pushRow(rows, renderStepContent(step, spinner, detailWidth, theme));
 			}
 		}
 		if (info.errorText || info.resultBody) {
-			const ruleLen = Math.max(8, contentWidth - 2);
+			const ruleLen = Math.max(8, detailWidth - 2);
 			pushRow(rows, `  ${theme.fg("borderMuted", "─".repeat(ruleLen))}`);
 		}
 		if (info.errorText) {
-			for (const line of wrapPlainText(info.errorText, Math.max(10, contentWidth - 2)).slice(0, 14)) {
-				pushRow(rows, `  ${theme.fg("error", line)}`);
+			for (const line of wrapPlainText(info.errorText, Math.max(10, detailWidth - 2)).slice(0, 14)) {
+				pushRow(rows, `${theme.fg("error", line)}`);
 			}
 		} else if (info.resultBody) {
 			const rawLines = info.resultBody.replace(/\r\n?/g, "\n").split("\n");
 			for (const line of rawLines.slice(0, RESULT_EXPANDED_LINES)) {
-				for (const wrapped of wrapPlainText(line, Math.max(10, contentWidth - 2))) {
-					pushRow(rows, `  ${theme.fg("toolOutput", wrapped)}`);
+				for (const wrapped of wrapPlainText(line, Math.max(10, detailWidth - 2))) {
+					pushRow(rows, `${theme.fg("toolOutput", wrapped)}`);
 				}
 			}
 			if (rawLines.length > RESULT_EXPANDED_LINES) {
 				pushRow(
 					rows,
-					`  ${theme.fg("muted", `… 还有 ${rawLines.length - RESULT_EXPANDED_LINES} 行未显示`)}`,
+					`${theme.fg("muted", `… 还有 ${rawLines.length - RESULT_EXPANDED_LINES} 行未显示`)}`,
 				);
 			}
 		}
@@ -1519,7 +1616,9 @@ function tickCard(
 		details?.status === "background" &&
 		(() => {
 			const rec = controller.findMatchingRecord(details.agentId, details.subagentType, details.description, false);
-			return !rec || rec.status === "running" || rec.status === "queued";
+			const ev = controller.getEventStatus(details.agentId);
+			const status = rec?.status ?? ev?.status;
+			return !status || status === "running" || status === "queued";
 		})();
 	const running =
 		(context.executionStarted && context.isPartial && !context.isError) ||
@@ -1541,7 +1640,9 @@ function tickCard(
 							liveDetails.description,
 							false,
 						);
-						return !rec || rec.status === "running" || rec.status === "queued";
+						const ev = controller.getEventStatus(liveDetails.agentId);
+						const status = rec?.status ?? ev?.status;
+						return !status || status === "running" || status === "queued";
 					})();
 				if (stillBgRunning) {
 					state.invalidate?.();
@@ -1596,9 +1697,11 @@ export function createSubagentToolRenderers(
 			state.invalidate = context.invalidate;
 			state.version = (state.version ?? 0) + 1;
 			tickCard(state, context, controller);
-			return context.lastComponent instanceof SubagentTimelineView
-				? context.lastComponent
-				: new SubagentTimelineView(state, theme, controller, getConfig);
+			if (context.lastComponent instanceof SubagentTimelineView) {
+				context.lastComponent.updateTheme(theme);
+				return context.lastComponent;
+			}
+			return new SubagentTimelineView(state, theme, controller, getConfig);
 		},
 		renderResult(result, _options, _theme, context) {
 			const state = context.state as CardRowState;

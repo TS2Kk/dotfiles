@@ -499,6 +499,37 @@ try {
 	assert.ok(statuses.get("subagent-live")?.includes("worker"), "footer status shows background agent");
 	assert.equal(widgets.has("agents"), true, "replaces built-in 'agents' widget above editor");
 
+	// Regression check: child subagent sessions load extensions in the same process and republish
+	// the global service symbol; the parent controller must keep using the service captured at
+	// root session_start so its records/widget/cards do not disappear.
+	const rootService = globalThis[SERVICE_KEY];
+	globalThis[SERVICE_KEY] = {
+		listAgents: () => [],
+		getRecord: () => undefined,
+		abort: () => false,
+	};
+	assert.ok(previewCtrl.listSnapshots().length >= 1, "captured root service survives child session global overwrite");
+	globalThis[SERVICE_KEY] = rootService;
+
+	// Theme change: widget invalidate must re-register the factory so it captures the fresh theme.
+	const callsBeforeInvalidate = widgetSetCalls;
+	widgets.get("agents").invalidate();
+	await Promise.resolve();
+	assert.equal(widgetSetCalls, callsBeforeInvalidate + 1, "widget invalidate remounts with fresh theme");
+	assert.equal(widgets.has("agents"), true);
+
+	// Terminal lifecycle events are retained as a fallback when a service record is unavailable.
+	previewCtrl.onSubagentEvent("subagents:completed", {
+		id: "evt-agent-1",
+		status: "completed",
+		result: "事件结果",
+		toolUses: 2,
+	});
+	assert.equal(previewCtrl.getEventStatus("evt-agent-1")?.status, "completed");
+	assert.equal(previewCtrl.getEventStatus("evt-agent-1")?.result, "事件结果");
+	previewCtrl.onSubagentEvent("subagents:started", { id: "evt-agent-1" });
+	assert.equal(previewCtrl.getEventStatus("evt-agent-1"), undefined);
+
 	// Regression check: Pi allocates a fresh ctx wrapper per event with the SAME ctx.ui;
 	// attachContext MUST NOT wipe or re-mount the widget when ctx.ui is unchanged!
 	const callsBeforeReattach = widgetSetCalls;
@@ -509,7 +540,7 @@ try {
 	const bgWidgetLines = widgets.get("agents").render(100).map(stripAnsi);
 	assert.equal(bgWidgetLines.length, 1, "above-editor subagent status bar is strictly 1 line");
 	const bgWidgetText = bgWidgetLines[0];
-	assert.ok(bgWidgetText.includes("▎"), "1-line status bar uses crisp left accent rail");
+	assert.ok(bgWidgetText.includes("│"), "1-line status bar uses Guardian-style thin accent rail");
 	assert.ok(!bgWidgetText.includes("● Agents"), "removes ugly built-in Agents heading");
 	assert.ok(!bgWidgetText.includes("├─") && !bgWidgetText.includes("╭"), "removes broken ASCII tree pipes and boxes");
 	assert.ok(bgWidgetText.includes("worker") && bgWidgetText.includes("grep"), "1-line bar shows active agent and current tool action");
@@ -628,7 +659,8 @@ try {
 		bgCtx,
 	);
 	const liveLines = viewComp.render(96).map(stripAnsi).join("\n");
-	assert.ok(liveLines.includes("▎") && liveLines.includes("worker") && liveLines.includes("[bg·wt]"), "left-rail card header shows rail, role, and subtle flags");
+	assert.ok(liveLines.includes("▸") && liveLines.includes("运行中") && liveLines.includes("[worker·bg·wt]"), "card header matches Guardian chevron/status/role style");
+	assert.ok(liveLines.includes("│"), "card detail lines use Guardian-style thin accent rail");
 	assert.ok(liveLines.includes("统一子代理设置面板风格"), "inline card shows task prompt summary");
 	assert.ok(!liveLines.includes("╭") && !liveLines.includes("╰"), "card has zero heavy 4-sided box borders");
 	assert.ok(liveLines.includes("✓ read") && liveLines.includes("pi/settings.json"), "card shows completed tool step with ✓");
