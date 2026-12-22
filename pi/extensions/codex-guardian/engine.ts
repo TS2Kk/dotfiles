@@ -2,7 +2,7 @@ import { appendFileSync, chmodSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AssistantMessage, Context, Model, Tool } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { resolveAgentDir } from "./config.ts";
+import { resolveAgentDir, resolveEffectiveThinkingLevel } from "./config.ts";
 import { evaluateExecPolicy, formatPattern } from "./execpolicy.ts";
 import {
 	buildGuardianSystemPrompt,
@@ -20,6 +20,7 @@ import type {
 	GuardianDecision,
 	GuardianRequest,
 	GuardianStats,
+	GuardianThinkingLevel,
 	ReviewerMode,
 } from "./types.ts";
 
@@ -34,6 +35,7 @@ export type GuardianCompleteFn = (
 		signal?: AbortSignal;
 		sessionId?: string;
 		toolChoice?: string;
+		reasoning?: GuardianThinkingLevel;
 	},
 ) => Promise<AssistantMessage>;
 
@@ -42,6 +44,7 @@ export interface GuardianEngineDeps {
 	complete?: GuardianCompleteFn;
 	now?: () => number;
 	writeAuditFile?: boolean;
+	onUsage?: (record: { provider: string; model: string; usage: AssistantMessage["usage"] }) => void;
 }
 
 class SimpleCircuitBreaker {
@@ -113,6 +116,7 @@ export class GuardianEngine {
 	private readonly customComplete?: GuardianCompleteFn;
 	private readonly now: () => number;
 	private readonly writeAuditFile: boolean;
+	private readonly onUsage?: GuardianEngineDeps["onUsage"];
 	private readonly breaker: SimpleCircuitBreaker;
 	private readonly stats: GuardianStats = {
 		allowed: 0,
@@ -130,6 +134,7 @@ export class GuardianEngine {
 		this.customComplete = deps.complete;
 		this.now = deps.now ?? (() => Date.now());
 		this.writeAuditFile = deps.writeAuditFile ?? true;
+		this.onUsage = deps.onUsage;
 		this.breaker = new SimpleCircuitBreaker(this.now);
 	}
 
@@ -162,6 +167,35 @@ export class GuardianEngine {
 
 	resetSession(): void {
 		this.breaker.reset();
+		this.stats.allowed = 0;
+		this.stats.allowedNet = 0;
+		this.stats.denied = 0;
+		this.stats.deferred = 0;
+		this.stats.execpolicyHits = 0;
+		this.stats.llmReviews = 0;
+		this.stats.lastDecision = undefined;
+		this.stats.recent = [];
+	}
+
+	recordStaticDeny(request: GuardianRequest, rationale: string): GuardianDecision {
+		const decision: GuardianDecision = {
+			outcome: "deny",
+			source: "static",
+			riskLevel: "critical",
+			riskScore: 95,
+			userAuthorization: "none",
+			rationale,
+			durationMs: 0,
+		};
+		this.recordAudit(request, decision);
+		return decision;
+	}
+
+	resolveEffectiveThinking(
+		ctx: Pick<ExtensionContext, "model" | "modelRegistry">,
+	): GuardianThinkingLevel {
+		const model = this.resolveReviewModel(ctx);
+		return resolveEffectiveThinkingLevel(model, this.config.thinkingLevel);
 	}
 
 	resolveReviewModel(ctx: Pick<ExtensionContext, "model" | "modelRegistry">): Model<any> | undefined {
@@ -195,6 +229,7 @@ export class GuardianEngine {
 			rationale: redactSecrets(decision.rationale),
 			durationMs: decision.durationMs,
 			modelId: decision.modelId,
+			thinkingLevel: decision.thinkingLevel,
 		};
 
 		this.stats.lastDecision = entry;
@@ -333,6 +368,8 @@ export class GuardianEngine {
 			});
 		}
 		const modelLabel = `${reviewModel.provider}/${reviewModel.id}`;
+		const effectiveThinking = resolveEffectiveThinkingLevel(reviewModel, this.config.thinkingLevel);
+		const thinkingEnabled = effectiveThinking !== "off";
 
 		// 5) Extract trusted user intent & build isolated Codex Guardian prompt.
 		const transcript = readTrustedTranscript(ctx.sessionManager, Boolean(request.forwarded));
@@ -369,7 +406,24 @@ export class GuardianEngine {
 		try {
 			const completeFn: GuardianCompleteFn =
 				this.customComplete ??
-				((m, c, o) => ctx.modelRegistry.complete(m, c, o as Record<string, unknown>));
+				((m, c, o) => {
+					const registry = ctx.modelRegistry as {
+						streamSimple?: (
+							model: Model<any>,
+							context: Context,
+							options?: Record<string, unknown>,
+						) => { result(): Promise<AssistantMessage> };
+						complete: (
+							model: Model<any>,
+							context: Context,
+							options?: Record<string, unknown>,
+						) => Promise<AssistantMessage>;
+					};
+					if (typeof registry.streamSimple === "function") {
+						return registry.streamSimple(m, c, o as Record<string, unknown>).result();
+					}
+					return registry.complete(m, c, o as Record<string, unknown>);
+				});
 
 			const sessionId =
 				typeof ctx.sessionManager?.getSessionId === "function"
@@ -379,8 +433,20 @@ export class GuardianEngine {
 			reply = await completeFn(reviewModel, llmContext, {
 				signal: controller.signal,
 				sessionId,
-				toolChoice: forcedToolChoice(reviewModel.api),
+				toolChoice: forcedToolChoice(reviewModel.api, thinkingEnabled),
+				...(thinkingEnabled ? { reasoning: effectiveThinking } : {}),
 			});
+			if (reply?.usage && this.onUsage) {
+				try {
+					this.onUsage({
+						provider: reviewModel.provider,
+						model: reviewModel.id,
+						usage: reply.usage,
+					});
+				} catch {
+					// Never fail review on usage accounting errors.
+				}
+			}
 		} catch (error) {
 			const errMsg = error instanceof Error ? error.message : String(error);
 			if (!signal?.aborted) {
@@ -400,6 +466,7 @@ export class GuardianEngine {
 				rationale: reason,
 				durationMs: elapsed(),
 				modelId: modelLabel,
+				thinkingLevel: effectiveThinking,
 			});
 		} finally {
 			clearTimeout(timer);
@@ -419,6 +486,7 @@ export class GuardianEngine {
 				rationale: "Guardian 返回格式无效或无法解析，按 fail-closed 策略拒绝。",
 				durationMs: elapsed(),
 				modelId: modelLabel,
+				thinkingLevel: effectiveThinking,
 			});
 		}
 
@@ -433,6 +501,7 @@ export class GuardianEngine {
 			rationale: assessment.rationale,
 			durationMs: elapsed(),
 			modelId: modelLabel,
+			thinkingLevel: effectiveThinking,
 		});
 	}
 }

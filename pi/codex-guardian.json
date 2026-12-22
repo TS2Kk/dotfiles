@@ -2,6 +2,7 @@
   "reviewer": "auto",
   "provider": "opencode-go",
   "model": "deepseek-v4.1-flash-fast",
+  "thinkingLevel": "low",
   "maxAutoApproveRisk": "medium",
   "strictAutoReview": true
 }

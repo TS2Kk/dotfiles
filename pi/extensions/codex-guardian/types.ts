@@ -2,6 +2,15 @@ export type ReviewerMode = "auto" | "user";
 
 export type GuardianProfile = "local" | "telegram";
 
+export type GuardianThinkingLevel =
+	| "off"
+	| "minimal"
+	| "low"
+	| "medium"
+	| "high"
+	| "xhigh"
+	| "max";
+
 export type RiskLevel = "low" | "medium" | "high" | "critical";
 
 export type UserAuthorization = "high" | "medium" | "low" | "none";
@@ -36,6 +45,8 @@ export interface GuardianConfig {
 	provider?: string;
 	/** Optional review model id (e.g. "deepseek-v4.1-flash-fast"). Omit to use the active session model. */
 	model?: string;
+	/** Reasoning/thinking level for Guardian LLM review (clamped to model capabilities; default: "low"). */
+	thinkingLevel: GuardianThinkingLevel;
 	/** Maximum risk level eligible for automatic approval. High and critical are ALWAYS denied. */
 	maxAutoApproveRisk: "low" | "medium";
 	/** Minimum trusted user authorization required to auto-approve medium-risk actions. */
@@ -87,6 +98,7 @@ export type GuardianOutcome = "allow" | "allow-net" | "deny" | "defer-to-user";
 export type GuardianDecisionSource =
 	| "execpolicy"
 	| "guardian-llm"
+	| "static"
 	| "mode-user"
 	| "fail-closed"
 	| "circuit-breaker";
@@ -101,6 +113,7 @@ export interface GuardianDecision {
 	matchedRule?: ExecPolicyRule;
 	durationMs: number;
 	modelId?: string;
+	thinkingLevel?: GuardianThinkingLevel;
 }
 
 export interface GuardianAuditEntry {
@@ -116,6 +129,26 @@ export interface GuardianAuditEntry {
 	rationale: string;
 	durationMs: number;
 	modelId?: string;
+	thinkingLevel?: GuardianThinkingLevel;
+}
+
+export interface GuardianDecisionEntryData {
+	outcome: Exclude<GuardianOutcome, "defer-to-user">;
+	decisionSource: GuardianDecisionSource;
+	requestSource: GuardianRequestSource;
+	surface: string;
+	toolName?: string | null;
+	target: string;
+	riskLevel: RiskLevel;
+	riskScore: number;
+	userAuthorization: UserAuthorization;
+	rationale: string;
+	durationMs: number;
+	modelId?: string;
+	thinkingLevel?: GuardianThinkingLevel;
+	matchedPattern?: string;
+	delegationCapped?: boolean;
+	timestamp: string;
 }
 
 export interface GuardianStats {

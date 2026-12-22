@@ -18,13 +18,24 @@ const { evaluateExecPolicy } = await loadMod("pi/extensions/codex-guardian/execp
 const { selectTrustedUserMessages, readTrustedTranscript } = await loadMod(
 	"pi/extensions/codex-guardian/transcript.ts",
 );
-const { loadGuardianConfig, saveGlobalGuardianPatch } = await loadMod(
-	"pi/extensions/codex-guardian/config.ts",
-);
-const { buildGuardianUserPrompt, parseGuardianMessage, resolveGuardianOutcome, sanitizeUntrustedText } = await loadMod(
+const {
+	getModelSupportedThinkingLevels,
+	loadGuardianConfig,
+	resolveEffectiveThinkingLevel,
+	saveGlobalGuardianPatch,
+} = await loadMod("pi/extensions/codex-guardian/config.ts");
+const { buildGuardianUserPrompt, forcedToolChoice, parseGuardianMessage, resolveGuardianOutcome, sanitizeUntrustedText } = await loadMod(
 	"pi/extensions/codex-guardian/prompt.ts",
 );
 const { GuardianEngine, redactSecrets } = await loadMod("pi/extensions/codex-guardian/engine.ts");
+const {
+	createGuardianEntryRenderer,
+	GUARDIAN_DECISION_ENTRY_TYPE,
+	visibleWidth,
+} = await loadMod("pi/extensions/codex-guardian/entry-renderer.ts");
+const { getGuardianArgumentCompletions, handleGuardianCommand } = await loadMod(
+	"pi/extensions/codex-guardian/command.ts",
+);
 const guardianExtMod = await loadMod("pi/extensions/codex-guardian/index.ts");
 const { assessExternalWriteTarget } = await loadMod("pi/extensions/codex-guardian/external-write-gate.ts");
 const { getGuardianService } = await loadMod("pi/extensions/codex-guardian/service.ts");
@@ -38,6 +49,7 @@ assert.equal(localCfg.reviewer, "auto");
 assert.equal(localCfg.profile, "local");
 assert.equal(localCfg.provider, "opencode-go");
 assert.equal(localCfg.model, "deepseek-v4.1-flash-fast");
+assert.equal(localCfg.thinkingLevel, "low");
 assert.equal(localCfg.maxAutoApproveRisk, "medium");
 assert.equal(localCfg.strictAutoReview, true);
 assert.ok(localCfg.rules.length >= 15, "local policy rules loaded");
@@ -45,7 +57,33 @@ assert.ok(localCfg.rules.length >= 15, "local policy rules loaded");
 const tgCfg = loadGuardianConfig({ agentDir: join(root, "pi-telegram") });
 assert.equal(tgCfg.reviewer, "auto");
 assert.equal(tgCfg.profile, "telegram");
+assert.equal(tgCfg.thinkingLevel, "low");
 assert.equal(tgCfg.maxAutoApproveRisk, "low");
+
+// 1b) Thinking level capability clamping & Anthropic tool_choice safety
+const deepseekModel = {
+	provider: "opencode-go",
+	id: "deepseek-v4.1-flash",
+	api: "openai-completions",
+	reasoning: true,
+	thinkingLevelMap: { off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" },
+};
+const haikuModel = {
+	provider: "opencode-go",
+	id: "claude-haiku-5-5",
+	api: "anthropic-messages",
+	reasoning: true,
+	thinkingLevelMap: { xhigh: "xhigh", max: "max" },
+};
+const nonReasoningModel = { provider: "test", id: "plain", api: "openai-completions", reasoning: false };
+assert.deepEqual(getModelSupportedThinkingLevels(deepseekModel), ["low", "high", "max"]);
+assert.equal(resolveEffectiveThinkingLevel(deepseekModel, "off"), "low");
+assert.equal(resolveEffectiveThinkingLevel(deepseekModel, "medium"), "high");
+assert.deepEqual(getModelSupportedThinkingLevels(nonReasoningModel), ["off"]);
+assert.equal(resolveEffectiveThinkingLevel(nonReasoningModel, "low"), "off");
+assert.equal(forcedToolChoice("anthropic-messages", false), "any");
+assert.equal(forcedToolChoice("anthropic-messages", true), "auto", "Anthropic disables forced tool_choice when thinking is enabled");
+assert.equal(forcedToolChoice("openai-completions", true), "required");
 assert.equal(tgCfg.strictAutoReview, true);
 assert.ok(tgCfg.rules.length >= 8, "telegram policy rules loaded");
 
@@ -394,13 +432,189 @@ try {
 	assert.equal(trusted.maxAutoApproveRisk, "low");
 	assert.equal(trusted.strictAutoReview, true);
 
-	const savedPath = saveGlobalGuardianPatch({ reviewer: "auto" }, globalDir);
+	const savedPath = saveGlobalGuardianPatch({ reviewer: "auto", thinkingLevel: "medium" }, globalDir);
 	assert.equal(statSync(savedPath).mode & 0o777, 0o600, "saved config has 0600 permissions");
 	const savedJson = JSON.parse(readFileSync(savedPath, "utf8"));
 	assert.equal(savedJson.reviewer, "auto");
+	assert.equal(savedJson.thinkingLevel, "medium");
 	assert.equal("rules" in savedJson, false, "state file does not freeze baseline rules when policy file exists");
+	const reloadedWithThinking = loadGuardianConfig({ agentDir: globalDir });
+	assert.equal(reloadedWithThinking.thinkingLevel, "medium", "user thinkingLevel override loaded over policy");
 } finally {
 	rmSync(tmpDir, { recursive: true, force: true });
+}
+
+// 7b) streamSimple reasoning propagation, Anthropic toolChoice, and expandable 1-line entry renderer
+{
+	const calls = [];
+	const streamSimpleCtx = {
+		model: haikuModel,
+		modelRegistry: {
+			find: (p, id) => (p === haikuModel.provider && id === haikuModel.id ? haikuModel : undefined),
+			streamSimple: (model, _context, options) => {
+				calls.push({ model, options });
+				return {
+					async result() {
+						return {
+							content: [
+								{
+									type: "toolCall",
+									name: "report_guardian_assessment",
+									arguments: {
+										risk_level: "low",
+										risk_score: 12,
+										user_authorization: "high",
+										recommended_scope: "allow-net",
+										rationale: "Authorized read-only fetch.",
+									},
+								},
+							],
+							usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 } },
+						};
+					},
+				};
+			},
+		},
+		sessionManager: { getSessionId: () => "sess-thinking", getBranch: () => entries },
+	};
+	const usageEvents = [];
+	const eng = new GuardianEngine(
+		{ ...localCfg, provider: haikuModel.provider, model: haikuModel.id, thinkingLevel: "low" },
+		{ writeAuditFile: false, onUsage: (u) => usageEvents.push(u) },
+	);
+	const decLow = await eng.review(sampleReq, streamSimpleCtx);
+	assert.equal(decLow.outcome, "allow-net");
+	assert.equal(decLow.thinkingLevel, "low");
+	assert.equal(calls[0].options.reasoning, "low");
+	assert.equal(calls[0].options.toolChoice, "auto", "anthropic + thinking uses auto toolChoice");
+	assert.equal(usageEvents.length, 1, "onUsage invoked with model usage");
+
+	eng.setConfig({ ...eng.getConfig(), thinkingLevel: "off" });
+	const decOff = await eng.review(sampleReq, streamSimpleCtx);
+	assert.equal(decOff.thinkingLevel, "off");
+	assert.equal(calls[1].options.reasoning, undefined, "thinking off omits reasoning for streamSimple");
+	assert.equal(calls[1].options.toolChoice, "any", "anthropic + off uses forced any toolChoice");
+
+	eng.resetSession();
+	assert.equal(eng.getStats().allowedNet, 0, "resetSession clears session stats");
+	assert.equal(eng.getStats().recent.length, 0, "resetSession clears recent audit log");
+}
+
+{
+	const renderer = createGuardianEntryRenderer();
+	const mockTheme = { fg: (_c, s) => s, bold: (s) => s };
+	const longCmd = "cd /home/srk/Projects/dotfiles && curl -sS -H 'Accept: application/json' 'https://example.com/very/long/endpoint/path/with/many/query/params?alpha=1&beta=2&gamma=3&delta=4&epsilon=5&zeta=6'";
+	const entryData = {
+		outcome: "allow-net",
+		decisionSource: "guardian-llm",
+		requestSource: "sandbox-explicit",
+		surface: "bash",
+		toolName: "bash",
+		target: longCmd,
+		riskLevel: "low",
+		riskScore: 14,
+		userAuthorization: "high",
+		rationale: "Read-only documentation query explicitly requested by user.",
+		durationMs: 320,
+		modelId: "opencode-go/deepseek-v4.1-flash-fast",
+		thinkingLevel: "low",
+		timestamp: "2026-12-22T02:00:00.000Z",
+	};
+
+	const comp = renderer({ data: entryData }, { expanded: false, keyText: () => "ctrl+o", keyHint: () => "ctrl+o" }, mockTheme);
+	assert.ok(comp, "entry renderer returns component");
+	const collapsedLines = comp.render(60);
+	assert.equal(collapsedLines.length, 1, "collapsed decision occupies strictly 1 line");
+	assert.ok(visibleWidth(collapsedLines[0]) <= 60, `collapsed line width ${visibleWidth(collapsedLines[0])} <= 60`);
+	assert.ok(collapsedLines[0].includes("✓ 联网"), "shows outcome badge at a glance");
+	assert.ok(collapsedLines[0].includes("curl -sS"), "strips leading cd && to show actual command");
+
+	// Click toggles per-entry expansion just like todo
+	const clickRes = comp.handleMouse({ type: "click", button: "left", x: 2, y: 0, screenX: 2, screenY: 0, width: 60, height: 1 });
+	assert.equal(clickRes?.handled, true);
+	const expandedLines = comp.render(60);
+	assert.ok(expandedLines.length >= 4, "expanded decision shows multi-line details");
+	const expandedText = expandedLines.join("\n");
+	assert.ok(expandedText.includes("deepseek-v4.1-flash-fast") && expandedText.includes("(low)"), "expanded view shows model and thinking level");
+	assert.ok(expandedText.includes("Read-only documentation query"), "expanded view shows rationale");
+
+	// Click again collapses back to 1 line
+	comp.handleMouse({ type: "click", button: "left", x: 2, y: 0, screenX: 2, screenY: 0, width: 60, height: 4 });
+	assert.equal(comp.render(60).length, 1, "second click collapses back to 1 line");
+
+	// Argument completions cover thinking and toggle
+	const topCompletions = getGuardianArgumentCompletions("th");
+	assert.ok(topCompletions?.some((c) => c.value === "thinking"), "autocomplete suggests thinking");
+	const levelCompletions = getGuardianArgumentCompletions("thinking l");
+	assert.ok(levelCompletions?.some((c) => c.label === "low"), "autocomplete suggests thinking levels");
+
+	// CustomEntry payload redacts secrets
+	const redactedEntry = guardianExtMod.buildDecisionEntryData(
+		{ ...sampleReq, command: "curl -H 'Authorization: Bearer secretTok8888' https://x.test", value: "curl" },
+		{ outcome: "allow-net", source: "guardian-llm", riskLevel: "low", riskScore: 10, userAuthorization: "high", rationale: "token=secretVal9999", durationMs: 50, modelId: "m", thinkingLevel: "low" },
+	);
+	assert.ok(!redactedEntry.target.includes("secretTok8888"), "entry target redacts secrets");
+	assert.ok(!redactedEntry.rationale.includes("secretVal9999"), "entry rationale redacts secrets");
+
+	// Interactive settings panel: merged auto/user switch + thinking level switch + persist
+	const panelTmp = mkdtempSync(join(tmpdir(), "codex-guardian-panel-"));
+	try {
+		const panelEngine = new GuardianEngine(
+			{ ...localCfg, provider: deepseekModel.provider, model: deepseekModel.id, thinkingLevel: "low" },
+			{ agentDir: panelTmp, writeAuditFile: false },
+		);
+		let statusRefreshes = 0;
+		const panelCtx = {
+			cwd: root,
+			mode: "tui",
+			hasUI: true,
+			model: deepseekModel,
+			scopedModels: [{ model: deepseekModel }],
+			modelRegistry: {
+				find: (p, id) => (p === deepseekModel.provider && id === deepseekModel.id ? deepseekModel : undefined),
+				getAvailable: () => [deepseekModel, haikuModel],
+			},
+			ui: {
+				notify() {},
+				select: async () => undefined,
+				async custom(factory) {
+					let closed = false;
+					const fakeTui = { terminal: { rows: 30, columns: 90 }, requestRender() {} };
+					const comp = await factory(fakeTui, mockTheme, {}, () => {
+						closed = true;
+					});
+					const frame0 = comp.render(80);
+					assert.ok(frame0.some((l) => l.includes("自动审批") && l.includes("开启")), "panel shows merged auto switch");
+					assert.ok(frame0.some((l) => l.includes("思考档位") && l.includes("low")), "panel shows thinking level");
+					// Toggle auto -> user on row 0
+					comp.handleInput("\r");
+					assert.equal(panelEngine.getMode(), "user", "Enter toggles auto -> user");
+					// Move down twice to thinking level (row 2) and cycle low -> high
+					comp.handleInput("j");
+					comp.handleInput("j");
+					comp.handleInput("\r");
+					assert.equal(panelEngine.getConfig().thinkingLevel, "high", "Enter cycles deepseek thinking low -> high");
+					// Close panel with Esc
+					comp.handleInput("\x1b");
+					assert.equal(closed, true);
+				},
+			},
+		};
+		await handleGuardianCommand("", panelCtx, {
+			engine: panelEngine,
+			agentDir: panelTmp,
+			reloadConfig() {},
+			refreshStatus: () => {
+				statusRefreshes += 1;
+			},
+		});
+		assert.ok(statusRefreshes >= 2, "settings mutations refresh status bar");
+		const persisted = JSON.parse(readFileSync(join(panelTmp, "codex-guardian.json"), "utf8"));
+		assert.equal(persisted.reviewer, "user");
+		assert.equal(persisted.thinkingLevel, "high");
+	} finally {
+		rmSync(panelTmp, { recursive: true, force: true });
+	}
 }
 
 // 8) Extension wiring: exact session lookup (no global fallback), interactive_shell execpolicy, permissions:ready session match

@@ -34,8 +34,18 @@ const REQUIRED_TOOL_CHOICE_APIS = new Set([
 	"openai-codex-responses",
 ]);
 
-export function forcedToolChoice(api: string | undefined): "required" | "any" {
-	return api !== undefined && REQUIRED_TOOL_CHOICE_APIS.has(api) ? "required" : "any";
+export function forcedToolChoice(
+	api: string | undefined,
+	thinkingEnabled = false,
+): "required" | "any" | "auto" {
+	if (api !== undefined && REQUIRED_TOOL_CHOICE_APIS.has(api)) {
+		return "required";
+	}
+	// Anthropic Messages API rejects forced tool_choice ("any"/"tool") when extended thinking is enabled.
+	if (thinkingEnabled && api === "anthropic-messages") {
+		return "auto";
+	}
+	return "any";
 }
 
 export const GUARDIAN_VERDICT_TOOL = {

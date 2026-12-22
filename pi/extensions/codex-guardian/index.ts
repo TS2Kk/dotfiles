@@ -1,8 +1,14 @@
 import { dirname, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { handleGuardianCommand } from "./command.ts";
+import { getGuardianArgumentCompletions, handleGuardianCommand } from "./command.ts";
 import { loadGuardianConfig, resolveAgentDir, saveGlobalGuardianPatch } from "./config.ts";
-import { formatGuardianDenialMessage, GuardianEngine } from "./engine.ts";
+import { formatGuardianDenialMessage, GuardianEngine, redactSecrets } from "./engine.ts";
+import {
+	createGuardianEntryRenderer,
+	formatCompactDecisionLine,
+	GUARDIAN_DECISION_ENTRY_TYPE,
+} from "./entry-renderer.ts";
+import { formatPattern } from "./execpolicy.ts";
 import {
 	assessExternalWriteTarget,
 	isFileWriteTool,
@@ -16,21 +22,21 @@ import {
 	publishGuardianService,
 	unpublishGuardianService,
 } from "./service.ts";
-import type { GuardianDecision, GuardianRequest, ReviewerMode } from "./types.ts";
+import type {
+	GuardianDecision,
+	GuardianDecisionEntryData,
+	GuardianRequest,
+	ReviewerMode,
+} from "./types.ts";
 
 export const AUTHORIZER_NAME = "codex-guardian";
 export const STATUS_KEY = "codex-guardian";
 const PERMISSIONS_READY_CHANNEL = "permissions:ready";
 
-function shortCmd(text: string, maxLen = 64): string {
-	const oneLine = text.replace(/\s+/g, " ").trim();
-	return oneLine.length > maxLen ? `${oneLine.slice(0, maxLen - 1)}…` : oneLine;
-}
-
 /**
  * `@gotgenes/pi-permission-system` caps any authorizer `allow` on the `path`
  * and `external_directory` surface families to `defer` unless the ask carries
- * the `nothing-on-disk` delegation license. Detect that so TUI notifications
+ * the `nothing-on-disk` delegation license. Detect that so TUI notices
  * do not misleadingly claim automatic approval right before the human prompt.
  */
 export function isDelegationCappedAllow(details: PermissionSystemPromptDetails): boolean {
@@ -90,6 +96,32 @@ function buildRequestFromPermissionDetails(
 	};
 }
 
+export function buildDecisionEntryData(
+	request: GuardianRequest,
+	decision: GuardianDecision,
+	delegationCapped = false,
+): GuardianDecisionEntryData | null {
+	if (decision.outcome === "defer-to-user") return null;
+	return {
+		outcome: decision.outcome,
+		decisionSource: decision.source,
+		requestSource: request.source,
+		surface: request.surface,
+		toolName: request.toolName ?? null,
+		target: redactSecrets(request.command ?? request.value),
+		riskLevel: decision.riskLevel,
+		riskScore: decision.riskScore,
+		userAuthorization: decision.userAuthorization,
+		rationale: redactSecrets(decision.rationale),
+		durationMs: decision.durationMs,
+		modelId: decision.modelId,
+		thinkingLevel: decision.thinkingLevel,
+		matchedPattern: decision.matchedRule ? formatPattern(decision.matchedRule.pattern) : undefined,
+		delegationCapped: delegationCapped || undefined,
+		timestamp: new Date().toISOString(),
+	};
+}
+
 export default function codexGuardianExtension(pi: ExtensionAPI): void {
 	const agentDir = resolveAgentDir();
 	let activeCtx: ExtensionContext | undefined;
@@ -97,7 +129,21 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 	let disposeAuthorizer: (() => void) | undefined;
 	const sessionAllowedExternalWriteDirs = new Set<string>();
 
-	const engine = new GuardianEngine(loadGuardianConfig({ agentDir }), { agentDir });
+	const engine = new GuardianEngine(loadGuardianConfig({ agentDir }), {
+		agentDir,
+		onUsage: ({ provider, model, usage }) => {
+			if (typeof pi.appendUsage === "function") {
+				pi.appendUsage({ kind: "guardian", provider, model, usage });
+			}
+		},
+	});
+
+	if (typeof pi.registerEntryRenderer === "function") {
+		pi.registerEntryRenderer<GuardianDecisionEntryData>(
+			GUARDIAN_DECISION_ENTRY_TYPE,
+			createGuardianEntryRenderer(),
+		);
+	}
 
 	const isProjectTrusted = (ctx: ExtensionContext | undefined): boolean =>
 		typeof ctx?.isProjectTrusted === "function" ? ctx.isProjectTrusted() : false;
@@ -116,58 +162,48 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 		const mode = engine.getMode();
 		const stats = engine.getStats();
 		const totalAuto = stats.allowed + stats.allowedNet;
-		const counter =
-			totalAuto > 0 || stats.denied > 0 ? ` ✓${totalAuto} ✗${stats.denied}` : "";
+		const counts: string[] = [];
+		if (totalAuto > 0) counts.push(`✓${totalAuto}`);
+		if (stats.denied > 0) counts.push(`✗${stats.denied}`);
+		const counter = counts.length > 0 ? ` ${counts.join(" ")}` : "";
 		if (mode === "auto") {
 			ctx.ui.setStatus(
 				STATUS_KEY,
-				ctx.ui.theme.fg("accent", `⛨ guardian:auto${counter}`),
+				ctx.ui.theme.fg("accent", `❖ guardian:auto${counter}`),
 			);
 		} else {
 			ctx.ui.setStatus(
 				STATUS_KEY,
-				ctx.ui.theme.fg("muted", `⛨ guardian:user${counter}`),
+				ctx.ui.theme.fg("muted", `◇ guardian:user${counter}`),
 			);
 		}
 	};
 
-	const notifyDecision = (
+	const emitDecisionNotice = (
 		ctx: Pick<ExtensionContext, "mode" | "hasUI" | "ui"> | undefined,
 		request: GuardianRequest,
 		decision: GuardianDecision,
 		delegationCapped = false,
 	): void => {
 		if (!ctx || ctx.mode !== "tui" || !ctx.hasUI) return;
-		if (decision.outcome === "defer-to-user") return;
-		const target = shortCmd(request.command ?? request.value);
-		if (delegationCapped && (decision.outcome === "allow" || decision.outcome === "allow-net")) {
-			ctx.ui.notify(
-				`Guardian 预审通过 [${decision.riskLevel}/${decision.riskScore} · ${decision.source}]（外部/受保护路径需人工确认）: ${target}`,
-				"info",
-			);
-		} else if (decision.outcome === "allow-net") {
-			ctx.ui.notify(
-				`Guardian 自动放行 [仅联网 · ${decision.riskLevel}/${decision.riskScore} · ${decision.source}]: ${target}`,
-				"info",
-			);
-		} else if (decision.outcome === "allow") {
-			ctx.ui.notify(
-				`Guardian 自动放行 [${decision.riskLevel}/${decision.riskScore} · ${decision.source}]: ${target}`,
-				"info",
-			);
-		} else if (decision.outcome === "deny") {
-			ctx.ui.notify(
-				`Guardian 拦截 [${decision.riskLevel}/${decision.riskScore} · ${decision.source}]: ${target} — ${decision.rationale}`,
-				"warning",
-			);
+		const entryData = buildDecisionEntryData(request, decision, delegationCapped);
+		if (!entryData) return;
+
+		if (typeof pi.appendEntry === "function") {
+			pi.appendEntry(GUARDIAN_DECISION_ENTRY_TYPE, entryData);
+			return;
 		}
+		ctx.ui.notify(
+			formatCompactDecisionLine(entryData),
+			entryData.outcome === "deny" ? "warning" : "info",
+		);
 	};
 
 	const service: GuardianService = {
 		async review(request, ctx, signal) {
 			const decision = await engine.review(request, ctx, signal);
 			refreshStatus(activeCtx);
-			notifyDecision(ctx, request, decision);
+			emitDecisionNotice(ctx, request, decision);
 			return decision;
 		},
 		getMode() {
@@ -214,7 +250,7 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 						(decision.outcome === "allow" || decision.outcome === "allow-net") &&
 						isDelegationCappedAllow(details);
 					refreshStatus(ctx);
-					notifyDecision(ctx, req, decision, delegationCapped);
+					emitDecisionNotice(ctx, req, decision, delegationCapped);
 
 					log.review("codex_guardian_decision", {
 						requestId: details.requestId,
@@ -226,6 +262,7 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 						rationale: decision.rationale,
 						durationMs: decision.durationMs,
 						modelId: decision.modelId,
+						thinkingLevel: decision.thinkingLevel,
 						delegationCapped,
 					});
 
@@ -250,6 +287,7 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 			disposeAuthorizer?.();
 			disposeAuthorizer = undefined;
 			sessionAllowedExternalWriteDirs.clear();
+			engine.resetSession();
 		}
 		activeCtx = ctx;
 		activeSessionId = ctx.sessionManager.getSessionId();
@@ -269,14 +307,19 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 
 		const check = assessExternalWriteTarget(rawPath, ctx.cwd);
 		if (check.hardDenied) {
-			const msg = `[codex-guardian] 拒绝写入受保护路径: ${check.hardDenyReason}`;
-			if (ctx.mode === "tui" && ctx.hasUI) {
-				ctx.ui.notify(
-					`Guardian 拦截 [critical · static]: ${shortCmd(check.canonicalPath)} — ${check.hardDenyReason}`,
-					"warning",
-				);
-			}
-			return { block: true, reason: msg };
+			const reasonText = check.hardDenyReason ?? "受保护路径禁止写入。";
+			const req: GuardianRequest = {
+				requestId: event.toolCallId,
+				source: "external-write",
+				surface: "external_directory_write",
+				toolName: event.toolName,
+				value: check.canonicalPath,
+				cwd: ctx.cwd,
+			};
+			const decision = engine.recordStaticDeny(req, reasonText);
+			refreshStatus(ctx);
+			emitDecisionNotice(ctx, req, decision);
+			return { block: true, reason: `[codex-guardian] 拒绝写入受保护路径: ${reasonText}` };
 		}
 		if (!check.needsReview) return undefined;
 
@@ -319,7 +362,7 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 
 		const decision = await engine.review(req, ctx, ctx.signal);
 		refreshStatus(ctx);
-		notifyDecision(ctx, req, decision);
+		emitDecisionNotice(ctx, req, decision);
 
 		if (decision.outcome === "allow" || decision.outcome === "allow-net") {
 			return undefined;
@@ -392,7 +435,8 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.registerCommand("guardian", {
-		description: "Codex Guardian 自动审批控制 (auto | user | status | model | risk | check | log | reload)",
+		description: "Codex Guardian 自动审批设置与控制",
+		getArgumentCompletions: getGuardianArgumentCompletions,
 		handler: async (args, ctx) => {
 			await handleGuardianCommand(args, ctx, {
 				engine,

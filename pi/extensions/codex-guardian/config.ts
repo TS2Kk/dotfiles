@@ -7,16 +7,78 @@ import type {
 	ExecPolicyScope,
 	GuardianConfig,
 	GuardianProfile,
+	GuardianThinkingLevel,
 	ReviewerMode,
 } from "./types.ts";
 
 export const CONFIG_FILENAME = "codex-guardian.json";
 export const POLICY_FILENAME = "codex-guardian.policy.json";
 
+export const ALL_THINKING_LEVELS: readonly GuardianThinkingLevel[] = [
+	"off",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+];
+
 const VALID_REVIEWERS = new Set<ReviewerMode>(["auto", "user"]);
 const VALID_PROFILES = new Set<GuardianProfile>(["local", "telegram"]);
+const VALID_THINKING_LEVELS = new Set<GuardianThinkingLevel>(ALL_THINKING_LEVELS);
 const VALID_DECISIONS = new Set<ExecPolicyDecision>(["allow", "allow-net", "prompt", "deny"]);
 const VALID_SCOPES = new Set<ExecPolicyScope>(["sandbox", "permission", "all"]);
+
+export interface ThinkingCapableModelLike {
+	reasoning?: boolean;
+	thinkingLevelMap?: Partial<Record<GuardianThinkingLevel, string | null | undefined>>;
+}
+
+/**
+ * Mirror `@earendil-works/pi-ai`'s `getSupportedThinkingLevels` without requiring
+ * runtime package resolution in standalone Node test runners.
+ */
+export function getModelSupportedThinkingLevels(
+	model: ThinkingCapableModelLike | undefined,
+): GuardianThinkingLevel[] {
+	if (!model) return ["off", "minimal", "low", "medium", "high"];
+	if (!model.reasoning) return ["off"];
+	const levels = ALL_THINKING_LEVELS.filter((level) => {
+		const mapped = model.thinkingLevelMap?.[level];
+		if (mapped === null) return false;
+		if (level === "xhigh" || level === "max") return mapped !== undefined;
+		return true;
+	});
+	return levels.length > 0 ? levels : ["off"];
+}
+
+/**
+ * Clamp a requested thinking level to the closest level supported by `model`,
+ * matching `@earendil-works/pi-ai`'s `clampThinkingLevel` semantics.
+ */
+export function resolveEffectiveThinkingLevel(
+	model: ThinkingCapableModelLike | undefined,
+	requested: GuardianThinkingLevel,
+): GuardianThinkingLevel {
+	const available = getModelSupportedThinkingLevels(model);
+	if (available.includes(requested)) return requested;
+	const reqIdx = ALL_THINKING_LEVELS.indexOf(requested);
+	if (reqIdx === -1) return available[0] ?? "off";
+	for (let i = reqIdx; i < ALL_THINKING_LEVELS.length; i += 1) {
+		const candidate = ALL_THINKING_LEVELS[i];
+		if (available.includes(candidate)) return candidate;
+	}
+	for (let i = reqIdx - 1; i >= 0; i -= 1) {
+		const candidate = ALL_THINKING_LEVELS[i];
+		if (available.includes(candidate)) return candidate;
+	}
+	return available[0] ?? "off";
+}
+
+export function isValidThinkingLevel(value: string): value is GuardianThinkingLevel {
+	return VALID_THINKING_LEVELS.has(value as GuardianThinkingLevel);
+}
 
 export function resolveAgentDir(): string {
 	const envDir = process.env.PI_CODING_AGENT_DIR?.trim();
@@ -43,6 +105,7 @@ export function getDefaultGuardianConfig(profile: GuardianProfile = "local"): Gu
 			profile: "telegram",
 			provider: "opencode-go",
 			model: "deepseek-v4.1-flash-fast",
+			thinkingLevel: "low",
 			maxAutoApproveRisk: "low",
 			minAuthorizationForMedium: "high",
 			timeoutMs: 8000,
@@ -57,6 +120,7 @@ export function getDefaultGuardianConfig(profile: GuardianProfile = "local"): Gu
 		profile: "local",
 		provider: "opencode-go",
 		model: "deepseek-v4.1-flash-fast",
+		thinkingLevel: "low",
 		maxAutoApproveRisk: "medium",
 		minAuthorizationForMedium: "medium",
 		timeoutMs: 10000,
@@ -153,6 +217,11 @@ export function normalizeGuardianConfig(
 				? undefined
 				: defaults.model;
 
+	const thinkingLevel: GuardianThinkingLevel =
+		typeof raw.thinkingLevel === "string" && VALID_THINKING_LEVELS.has(raw.thinkingLevel as GuardianThinkingLevel)
+			? (raw.thinkingLevel as GuardianThinkingLevel)
+			: defaults.thinkingLevel;
+
 	const maxAutoApproveRisk: "low" | "medium" =
 		raw.maxAutoApproveRisk === "low" || raw.maxAutoApproveRisk === "medium"
 			? raw.maxAutoApproveRisk
@@ -189,6 +258,7 @@ export function normalizeGuardianConfig(
 		profile,
 		provider,
 		model,
+		thinkingLevel,
 		maxAutoApproveRisk,
 		minAuthorizationForMedium,
 		timeoutMs,
@@ -241,6 +311,7 @@ export function loadGuardianConfig(options: {
 				"reviewer",
 				"provider",
 				"model",
+				"thinkingLevel",
 				"maxAutoApproveRisk",
 				"minAuthorizationForMedium",
 				"timeoutMs",
@@ -273,7 +344,12 @@ export function loadGuardianConfig(options: {
 }
 
 export function saveGlobalGuardianPatch(
-	patch: Partial<Pick<GuardianConfig, "reviewer" | "provider" | "model" | "maxAutoApproveRisk" | "strictAutoReview">>,
+	patch: Partial<
+		Pick<
+			GuardianConfig,
+			"reviewer" | "provider" | "model" | "thinkingLevel" | "maxAutoApproveRisk" | "strictAutoReview"
+		>
+	>,
 	agentDir = resolveAgentDir(),
 ): string {
 	const targetPath = getGlobalGuardianConfigPath(agentDir);
