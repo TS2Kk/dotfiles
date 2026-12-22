@@ -347,7 +347,8 @@ export function resolveGuardianOutcome(
 		(assessment.recommended_scope === "allow" &&
 			(request.source === "sandbox-explicit" ||
 				request.source === "sandbox-retry-fs" ||
-				request.source === "sandbox-retry-net"));
+				request.source === "sandbox-retry-net" ||
+				request.source === "sandbox-preflight-net"));
 	if (needsStrongerAuth && AUTH_RANK[assessment.user_authorization] < AUTH_RANK.medium) {
 		return rejectOutcome;
 	}
@@ -374,8 +375,10 @@ export function resolveGuardianOutcome(
 			return rejectOutcome;
 		}
 		const supportsNetOnly =
-			request.source === "sandbox-explicit" || request.source === "sandbox-retry-net";
-		if (supportsNetOnly && request.sandboxMode !== "workspace-write-net") {
+			request.source === "sandbox-explicit" ||
+			request.source === "sandbox-retry-net" ||
+			request.source === "sandbox-preflight-net";
+		if (supportsNetOnly) {
 			return "allow-net";
 		}
 		return "allow";

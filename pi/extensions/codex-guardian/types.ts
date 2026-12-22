@@ -66,6 +66,7 @@ export interface GuardianConfig {
 
 export type GuardianRequestSource =
 	| "sandbox-explicit"
+	| "sandbox-preflight-net"
 	| "sandbox-retry-net"
 	| "sandbox-retry-fs"
 	| "external-write"

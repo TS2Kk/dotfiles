@@ -39,6 +39,9 @@ const { getGuardianArgumentCompletions, handleGuardianCommand } = await loadMod(
 const guardianExtMod = await loadMod("pi/extensions/codex-guardian/index.ts");
 const { assessExternalWriteTarget } = await loadMod("pi/extensions/codex-guardian/external-write-gate.ts");
 const { getGuardianService } = await loadMod("pi/extensions/codex-guardian/service.ts");
+const { classifySandboxFailure, shouldPreflightAllowNet } = await loadMod(
+	"pi/extensions/shared/sandbox-policy.ts",
+);
 const { buildBwrapArgs, buildInteractiveStartArgv, buildSanitizedEnv, collectWorkspaceEnvFiles, loadSensitivePaths } = await loadMod(
 	"pi/extensions/shared/bwrap.ts",
 );
@@ -116,6 +119,9 @@ assert.equal(evaluateExecPolicy("git -C /tmp/repo fetch --upload-pack=evil origi
 assert.equal(evaluateExecPolicy("git fetch --upload=sh origin", localCfg.rules, "sandbox")?.decision, "deny");
 assert.equal(evaluateExecPolicy("git fetch --upload-p sh origin", localCfg.rules, "sandbox")?.decision, "deny");
 assert.equal(evaluateExecPolicy("git fetch --upl=sh origin", localCfg.rules, "sandbox")?.decision, "deny");
+assert.equal(evaluateExecPolicy("git fetch --upl\\\nooad-pack=sh origin", localCfg.rules, "sandbox")?.decision, "deny", "backslash-newline continuation cannot bypass deny");
+assert.equal(evaluateExecPolicy('git fetch "--upl\\\nooad-pack=sh" origin', localCfg.rules, "sandbox")?.decision, "deny", "quoted backslash-newline continuation cannot bypass deny");
+assert.equal(evaluateExecPolicy("git push --fo\\\nrce origin main", localCfg.rules, "sandbox")?.decision, "deny", "continuation cannot bypass force-push deny");
 // Destructive root/home/traversal targets MUST be denied
 assert.equal(evaluateExecPolicy("rm -fr /", localCfg.rules, "sandbox")?.decision, "deny");
 assert.equal(evaluateExecPolicy("rm -r -f /*", localCfg.rules, "sandbox")?.decision, "deny");
@@ -165,6 +171,28 @@ assert.equal(evaluateExecPolicy("head -n 5 ~/.ssh/id_ed25519", tgCfg.rules, "per
 assert.equal(evaluateExecPolicy("tail -n 5 ~/.ssh/id_ed25519", tgCfg.rules, "permission"), null);
 assert.equal(evaluateExecPolicy("rg secret ~/.s*/id_*", tgCfg.rules, "permission"), null);
 assert.equal(evaluateExecPolicy("git branch -D main", tgCfg.rules, "permission"), null);
+
+// 2b) Sandbox allow-net preflight + network failure fallback classification
+assert.equal(
+	classifySandboxFailure(
+		"fatal: unable to access 'https://github.com/TS2Kk/dotfiles.git/': Failed to connect to github.com:443 over proxy 127.0.0.1 after 0 ms: Could not connect to server",
+	),
+	"network",
+	"git proxy connection failure is classified as network denial",
+);
+assert.equal(classifySandboxFailure("fatal: unable to access 'https://github.com/x.git/': Could not resolve host: github.com"), "network");
+assert.equal(classifySandboxFailure("fatal: unable to create '.git/index.lock': Read-only file system"), "fs");
+assert.equal(classifySandboxFailure("some unrelated command failure"), null);
+assert.equal(shouldPreflightAllowNet("git fetch origin main", localCfg), true, "git fetch preflights allow-net");
+assert.equal(shouldPreflightAllowNet("git -C /tmp/repo fetch origin", localCfg), true, "git -C fetch preflights allow-net");
+assert.equal(shouldPreflightAllowNet("npm view react version", localCfg), true, "npm view preflights allow-net");
+assert.equal(shouldPreflightAllowNet("git status", localCfg), false, "read-only local command stays offline");
+assert.equal(shouldPreflightAllowNet("git push origin main", localCfg), false, "prompt rule is not preflighted");
+assert.equal(shouldPreflightAllowNet("git fetch --upload-pack=sh origin", localCfg), false, "deny rule blocks preflight");
+assert.equal(shouldPreflightAllowNet("git fetch origin && rm -rf /", localCfg), false, "compound deny blocks preflight");
+assert.equal(shouldPreflightAllowNet("git fetch $(id)", localCfg), false, "opaque command is not preflighted");
+assert.equal(shouldPreflightAllowNet("git fetch --upl\\\nooad-pack=sh origin", localCfg), false, "continuation cannot preflight allow-net");
+assert.equal(shouldPreflightAllowNet("git fetch origin", undefined), false, "missing guardian config falls back to offline");
 
 // 3) Trust-boundary transcript extractor strips assistant/tool outputs and ALL skill bodies
 const entries = [
@@ -268,6 +296,24 @@ assert.equal(
 		{ ...sampleReq, source: "external-write", surface: "external_directory_write", toolName: "write", command: undefined, value: "/home/user/out.txt" },
 	),
 	"deny",
+);
+assert.equal(
+	resolveGuardianOutcome(
+		{ risk_level: "low", risk_score: 15, user_authorization: "high", recommended_scope: "allow-net", rationale: "net only" },
+		localCfg,
+		{ ...sampleReq, source: "sandbox-explicit", sandboxMode: "workspace-write-net" },
+	),
+	"allow-net",
+	"allow-net must not upgrade to full host allow when network is already enabled",
+);
+assert.equal(
+	resolveGuardianOutcome(
+		{ risk_level: "low", risk_score: 15, user_authorization: "high", recommended_scope: "allow-net", rationale: "preflight net" },
+		localCfg,
+		{ ...sampleReq, source: "sandbox-preflight-net", command: "git fetch origin main", value: "git fetch origin main" },
+	),
+	"allow-net",
+	"preflight allow-net maps to network-only sandbox",
 );
 // git push unsandboxed allow: medium auth suffices for single commands; retry-net requires auth; compound requires high
 const pushReq = { ...sampleReq, command: "git push origin main", value: "git push origin main" };
@@ -396,6 +442,20 @@ try {
 	const r1 = await engine.review({ ...sampleReq, command: "git fetch origin", value: "git fetch origin" }, fakeCtx);
 	assert.equal(r1.outcome, "allow-net");
 	assert.equal(r1.source, "execpolicy");
+	assert.equal(llmCalls, 0);
+	const rPreflight = await engine.review(
+		{ ...sampleReq, source: "sandbox-preflight-net", command: "git fetch origin main", value: "git fetch origin main" },
+		fakeCtx,
+	);
+	assert.equal(rPreflight.outcome, "allow-net", "preflight allow-net is audited through execpolicy");
+	assert.equal(rPreflight.source, "execpolicy");
+	assert.equal(llmCalls, 0);
+	const rNetMode = await engine.review(
+		{ ...sampleReq, source: "sandbox-retry-net", sandboxMode: "workspace-write-net", command: "git fetch origin main", value: "git fetch origin main" },
+		fakeCtx,
+	);
+	assert.equal(rNetMode.outcome, "allow-net", "net mode static allow-net stays network-only");
+	assert.equal(rNetMode.source, "execpolicy");
 	assert.equal(llmCalls, 0);
 
 	// Unmatched command with secret in command line -> audit log redacts secret and enforces 0700/0600
@@ -1022,8 +1082,11 @@ for (const relAgent of ["pi/agents/Explore.md", "pi/agents/reviewer.md"]) {
 
 const piAgentsMd = readFileSync(join(root, "pi/AGENTS.md"), "utf8");
 assert.ok(piAgentsMd.includes("用户明确授权推送后") && piAgentsMd.includes("最多尝试一次 `git push`"), "AGENTS.md requires explicit push authorization and caps retry to one attempt");
+assert.ok(piAgentsMd.includes("必须是独立单条命令"), "AGENTS.md requires standalone single-command git push");
 assert.ok(piAgentsMd.includes("git fetch origin main"), "AGENTS.md records fetch tracking after user push");
 assert.ok(piAgentsMd.includes("同一条 unsandboxed 命令内用 `cmp -s` 校验"), "AGENTS.md requires host-side cmp verification for masked paths");
+const reviewerAgentMd = readFileSync(join(root, "pi/agents/reviewer.md"), "utf8");
+assert.ok(reviewerAgentMd.includes("不运行测试/构建（由主代理执行）"), "reviewer prompt delegates test execution to the main agent");
 JS
 pass 'Codex Guardian 与沙箱/权限/只读子代理安全测试全部通过'
 

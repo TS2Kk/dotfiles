@@ -24,8 +24,8 @@
 - 开展 Pwn 二进制漏洞利用或系统化逆向/白盒安全审计时，结合 `ctf-sandbox` 与 `pwn-exploit` / `reverse-audit` Skill 执行。
 
 ## 远端推送与部署降级
-- 用户明确授权推送后，提交后最多尝试一次 `git push`。若失败，先判断是否为沙箱上下文遮蔽 `~/.config/gh` 等主机凭据；立即停止探测 credential helper/SSH/代理或修改全局配置，保留本地 commit 并告知用户 commit hash，由用户在终端执行 `git push origin main`。
-- 用户推送成功后，助手执行 `git fetch origin main` 更新本地跟踪引用，避免 ahead 状态误报；若 fetch 因认证失败则停止重试，交用户终端执行。
+- 用户明确授权推送后，提交后最多尝试一次 `git push`。`git push origin main` 必须是独立单条命令，不要拼接 `cd` / `git status` 等前缀（bash 工具 cwd 已是仓库根目录）；复合命令不继承 unsandboxed 例外。若失败，先判断是否为沙箱上下文遮蔽 `~/.config/gh` 等主机凭据；立即停止探测 credential helper/SSH/代理或修改全局配置，保留本地 commit 并告知用户 commit hash，由用户在终端执行 `git push origin main`。
+- 用户推送成功后，若本地 `origin/main` 跟踪引用未更新则执行一次 `git fetch origin main`；若 fetch 因认证/代理失败则停止重试，交用户终端执行。
 - 审查与常规部署流程不变：`./install.sh --apply` 被 Guardian 拦截时，按 `MANIFEST.tsv` 仅写入本次变更的单个或最小文件集，并在同一条 unsandboxed 命令内用 `cmp -s` 校验（敏感路径在默认沙箱中被遮蔽，勿在沙箱内比对），不重复尝试整段脚本。
 
 ## dotfiles 与 omp 隔离

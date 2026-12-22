@@ -51,7 +51,7 @@ function globToRegExp(pattern: string): RegExp {
 	let out = "^";
 	for (let i = 0; i < pattern.length; i += 1) {
 		const ch = pattern[i];
-		if (ch === "*") out += ".*";
+		if (ch === "*") out += "[\\s\\S]*";
 		else if (ch === "?") out += ".";
 		else out += ch.replace(/[\\^$.|+()[\]{}]/g, "\\$&");
 	}
@@ -159,6 +159,14 @@ export function parseShellCommand(command: string): ParsedShellCommand {
 		}
 
 		if (quote === '"') {
+			if (ch === "\\" && next === "\n") {
+				i += 1;
+				continue;
+			}
+			if (ch === "\\" && next === "\r" && command[i + 2] === "\n") {
+				i += 2;
+				continue;
+			}
 			if (ch === "\\" && (next === '"' || next === "\\" || next === "$" || next === "`")) {
 				curToken += next;
 				i += 1;
@@ -183,6 +191,15 @@ export function parseShellCommand(command: string): ParsedShellCommand {
 
 		// Unquoted state
 		if (ch === "\\") {
+			if (next === "\n") {
+				// POSIX shell line continuation: remove backslash + newline.
+				i += 1;
+				continue;
+			}
+			if (next === "\r" && command[i + 2] === "\n") {
+				i += 2;
+				continue;
+			}
 			if (i + 1 < command.length) {
 				curToken += next;
 				i += 1;

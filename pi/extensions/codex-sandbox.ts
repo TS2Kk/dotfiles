@@ -17,13 +17,9 @@ import {
 	detectBwrapPath,
 	STANDALONE_OFFLINE_CTFRUN_RE,
 } from "./shared/bwrap.ts";
+import { classifySandboxFailure, shouldPreflightAllowNet } from "./shared/sandbox-policy.ts";
 
 type SandboxMode = "workspace-write" | "workspace-write-net" | "off";
-
-const NETWORK_DENIAL_RE =
-	/(?:Network is unreachable|Temporary failure in name resolution|Could not resolve host|Name or service not known|No route to host|getaddrinfo EAI_AGAIN|ENOTFOUND|ENETUNREACH|EAI_NONAME|dial tcp: lookup)/i;
-const FS_OR_PRIV_DENIAL_RE =
-	/(?:Read-only file system|EROFS|Operation not permitted|newuidmap|firejail.*(?:setuid|SUID|capabilities)|effective uid is not 0|sudo:.*(?:no new privileges|effective uid))/i;
 
 const sandboxBashSchema = Type.Object({
 	command: Type.String({ description: "Shell command to execute" }),
@@ -129,12 +125,6 @@ function extractResultText(result: { content: ReadonlyArray<{ type: string; text
 		.filter((c) => c.type === "text" && typeof c.text === "string")
 		.map((c) => c.text as string)
 		.join("\n");
-}
-
-function classifySandboxFailure(text: string): "network" | "fs" | null {
-	if (NETWORK_DENIAL_RE.test(text)) return "network";
-	if (FS_OR_PRIV_DENIAL_RE.test(text)) return "fs";
-	return null;
 }
 
 function summarizeCmd(command: string, maxLen = 72): string {
@@ -274,7 +264,37 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 			}
 
 			// 4) Default: execute inside bwrap kernel sandbox (0 prompts, 0 judge latency).
-			const activeTool = mode === "workspace-write-net" ? sandboxNetTool : sandboxOfflineTool;
+			//    Static sandbox-scope allow-net rules (e.g. git fetch/pull/ls-remote) preflight
+			//    through Guardian's deterministic execpolicy path (audited, no LLM) and start
+			//    directly in the network-enabled sandbox instead of failing offline first.
+			const sessionId = ctx.sessionManager?.getSessionId?.();
+			const guardian = getGuardianService(sessionId);
+			let preflightNet = false;
+			if (
+				mode === "workspace-write" &&
+				guardian &&
+				shouldPreflightAllowNet(params.command, guardian.getConfig())
+			) {
+				const decision = await guardian.review(
+					{
+						source: "sandbox-preflight-net",
+						surface: "bash",
+						toolName: "bash",
+						command: params.command,
+						value: params.command,
+						cwd: ctx.cwd,
+						sandboxMode: mode,
+					},
+					ctx,
+					signal,
+				);
+				if (decision.outcome === "deny") {
+					throw new Error(formatGuardianDenialMessage(decision));
+				}
+				preflightNet = decision.outcome === "allow-net";
+			}
+			const netEnabled = mode === "workspace-write-net" || preflightNet;
+			const activeTool = netEnabled ? sandboxNetTool : sandboxOfflineTool;
 			const result = await activeTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
 			const isFailed = Boolean((result as { isError?: boolean }).isError);
 			if (!isFailed) {
@@ -287,9 +307,12 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 			if (!denialKind || signal?.aborted) {
 				return result;
 			}
+			// Network was already enabled in this run: a network error is a real failure,
+			// not a sandbox network denial. Never retry or escalate to the host.
+			if (denialKind === "network" && netEnabled) {
+				return result;
+			}
 
-			const sessionId = ctx.sessionManager?.getSessionId?.();
-			const guardian = getGuardianService(sessionId);
 			if (guardian) {
 				const decision = await guardian.review(
 					{
@@ -306,6 +329,7 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 					signal,
 				);
 				if (decision.outcome === "allow-net") {
+					if (netEnabled) return result;
 					return sandboxNetTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
 				}
 				if (decision.outcome === "allow") {

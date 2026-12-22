@@ -299,12 +299,10 @@ export class GuardianEngine {
 					if (policyHit.decision === "allow-net" && request.source === "sandbox-retry-fs") {
 						promptRuleHint = `allow-net rule matched but retry is filesystem/privilege denial`;
 					} else {
+						// `allow-net` always means "keep the filesystem sandbox, enable network";
+						// never upgrade it to full host allow just because net is already enabled.
 						const outcome =
-							policyHit.decision === "allow-net" &&
-							scope === "sandbox" &&
-							request.sandboxMode !== "workspace-write-net"
-								? "allow-net"
-								: "allow";
+							policyHit.decision === "allow-net" && scope === "sandbox" ? "allow-net" : "allow";
 						return finish({
 							outcome,
 							source: "execpolicy",
