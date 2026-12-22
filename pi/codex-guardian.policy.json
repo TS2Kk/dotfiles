@@ -8,7 +8,7 @@
   "minAuthorizationForMedium": "medium",
   "timeoutMs": 10000,
   "strictAutoReview": true,
-  "instructions": "Local developer and CTF/security workstation. Prefer 'allow-net' (keeping bubblewrap filesystem read-only isolation and secret masking) whenever only external network access is needed. Deny credential exfiltration (~/.ssh, ~/.aws, ~/.config/thunderbird, auth.json, .env), destructive wipes, curl|sh remote execution, unrequested sudo/system changes, or unrequested remote uploads.",
+  "instructions": "Local developer and CTF/security workstation. Prefer 'allow-net' (keeping bubblewrap filesystem read-only isolation and secret masking) whenever only external network access is needed. EXCEPTION: when the user explicitly authorizes a standalone single-command `git push` (no shell chaining, redirection, command substitution, or additional commands), recommend full 'allow' (unsandboxed), never 'allow-net', because the bwrap filesystem sandbox masks ~/.config/gh and git credential helpers; 'allow-net' keeps the FS sandbox and fails authentication. Compound/opaque commands must never receive full 'allow' solely because they contain git push. Deny credential exfiltration (~/.ssh, ~/.aws, ~/.config/thunderbird, auth.json, .env), destructive wipes, curl|sh remote execution, unrequested sudo/system changes, or unrequested remote uploads.",
   "rules": [
     {
       "pattern": ["rm", "-rf", "@root"],
@@ -113,7 +113,7 @@
     {
       "pattern": ["git", "push"],
       "decision": "prompt",
-      "justification": "Pushing to remote repositories requires Guardian authorization check."
+      "justification": "Pushing to remote repositories requires Guardian authorization check. Only for a standalone single-command `git push` (no chaining, redirection, or substitution) that the user explicitly authorized, recommend full 'allow' (unsandboxed), never 'allow-net', because the bwrap filesystem sandbox masks ~/.config/gh credentials; compound commands must not inherit this exception."
     },
     {
       "pattern": [["ctfrun", "ctfdbg"]],

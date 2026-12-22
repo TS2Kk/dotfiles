@@ -6,6 +6,7 @@ import type {
 	RiskLevel,
 	UserAuthorization,
 } from "./types.ts";
+import { isSingleSimpleCommand } from "./execpolicy.ts";
 import type { TrustedTranscript } from "./transcript.ts";
 
 export interface RawGuardianAssessment {
@@ -344,8 +345,22 @@ export function resolveGuardianOutcome(
 		config.profile === "telegram" ||
 		request.source === "external-write" ||
 		(assessment.recommended_scope === "allow" &&
-			(request.source === "sandbox-explicit" || request.source === "sandbox-retry-fs"));
+			(request.source === "sandbox-explicit" ||
+				request.source === "sandbox-retry-fs" ||
+				request.source === "sandbox-retry-net"));
 	if (needsStrongerAuth && AUTH_RANK[assessment.user_authorization] < AUTH_RANK.medium) {
+		return rejectOutcome;
+	}
+
+	// 4b) Full unsandboxed allow for compound/opaque shell commands requires high authorization;
+	//     this prevents a prompt-rule hint (e.g. git push) from leaking an unsandboxed allow to
+	//     a compound command that also contains unrelated operations.
+	if (
+		assessment.recommended_scope === "allow" &&
+		request.command &&
+		!isSingleSimpleCommand(request.command) &&
+		assessment.user_authorization !== "high"
+	) {
 		return rejectOutcome;
 	}
 

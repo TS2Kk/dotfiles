@@ -745,6 +745,16 @@ export function evaluateExecPolicy(
 	return null;
 }
 
+export function isSingleSimpleCommand(command: string): boolean {
+	const parsed = parseShellCommand(command.trim());
+	return (
+		parsed.units.length === 1 &&
+		!parsed.hasOpaqueConstruct &&
+		!parsed.hasRedirection &&
+		!parsed.hasUnsafeEnv
+	);
+}
+
 export function formatPattern(pattern: ReadonlyArray<string | ReadonlyArray<string>>): string {
 	return pattern.map((slot) => (Array.isArray(slot) ? `(${slot.join("|")})` : slot)).join(" ");
 }

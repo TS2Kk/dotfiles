@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { AssistantMessage, Context, Model, Tool } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveAgentDir, resolveEffectiveThinkingLevel } from "./config.ts";
-import { evaluateExecPolicy, formatPattern } from "./execpolicy.ts";
+import { evaluateExecPolicy, formatPattern, isSingleSimpleCommand } from "./execpolicy.ts";
 import {
 	buildGuardianSystemPrompt,
 	buildGuardianUserPrompt,
@@ -318,7 +318,14 @@ export class GuardianEngine {
 					}
 				}
 				if (policyHit.decision === "prompt") {
-					promptRuleHint = `${formatPattern(policyHit.rule.pattern)} — ${policyHit.reason}`;
+					const isGitPushRule =
+						policyHit.rule.pattern.length === 2 &&
+						policyHit.rule.pattern[0] === "git" &&
+						policyHit.rule.pattern[1] === "push";
+					promptRuleHint =
+						isGitPushRule && !isSingleSimpleCommand(request.command)
+							? `${formatPattern(policyHit.rule.pattern)} — compound/opaque command; git push unsandboxed exception does not apply`
+							: `${formatPattern(policyHit.rule.pattern)} — ${policyHit.reason}`;
 				}
 			}
 		}

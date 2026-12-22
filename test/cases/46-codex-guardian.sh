@@ -24,7 +24,7 @@ const {
 	resolveEffectiveThinkingLevel,
 	saveGlobalGuardianPatch,
 } = await loadMod("pi/extensions/codex-guardian/config.ts");
-const { buildGuardianUserPrompt, forcedToolChoice, parseGuardianMessage, resolveGuardianOutcome, sanitizeUntrustedText } = await loadMod(
+const { buildGuardianSystemPrompt, buildGuardianUserPrompt, forcedToolChoice, parseGuardianMessage, resolveGuardianOutcome, sanitizeUntrustedText } = await loadMod(
 	"pi/extensions/codex-guardian/prompt.ts",
 );
 const { GuardianEngine, redactSecrets } = await loadMod("pi/extensions/codex-guardian/engine.ts");
@@ -53,6 +53,22 @@ assert.equal(localCfg.thinkingLevel, "low");
 assert.equal(localCfg.maxAutoApproveRisk, "medium");
 assert.equal(localCfg.strictAutoReview, true);
 assert.ok(localCfg.rules.length >= 15, "local policy rules loaded");
+assert.ok(localCfg.instructions.includes("git push"), "local policy documents git push exception");
+assert.ok(
+	localCfg.instructions.includes("unsandboxed") && localCfg.instructions.includes("never 'allow-net'"),
+	"git push exception requires unsandboxed allow instead of allow-net",
+);
+assert.ok(localCfg.instructions.includes("standalone single-command `git push`"), "git push exception is limited to standalone single commands");
+assert.ok(localCfg.instructions.includes("Compound/opaque commands must never receive full 'allow'"), "compound commands cannot inherit git push exception");
+const pushPromptRule = localCfg.rules.find(
+	(r) => r.decision === "prompt" && r.pattern.length === 2 && r.pattern[0] === "git" && r.pattern[1] === "push",
+);
+assert.ok(pushPromptRule?.justification?.includes("standalone single-command"), "git push prompt rule limits exception scope");
+assert.ok(pushPromptRule?.justification?.includes("unsandboxed"), "git push prompt rule hints unsandboxed");
+assert.ok(buildGuardianSystemPrompt(localCfg).includes("never 'allow-net'"), "guardian system prompt carries git push exception");
+const pushEval = evaluateExecPolicy("git push origin main", localCfg.rules, "sandbox");
+assert.equal(pushEval?.decision, "prompt", "git push still requires Guardian review");
+assert.ok(pushEval?.reason.includes("standalone single-command") && pushEval?.reason.includes("unsandboxed"), "git push prompt rule reason carries scoped unsandboxed hint");
 
 const tgCfg = loadGuardianConfig({ agentDir: join(root, "pi-telegram") });
 assert.equal(tgCfg.reviewer, "auto");
@@ -253,6 +269,36 @@ assert.equal(
 	),
 	"deny",
 );
+// git push unsandboxed allow: medium auth suffices for single commands; retry-net requires auth; compound requires high
+const pushReq = { ...sampleReq, command: "git push origin main", value: "git push origin main" };
+const pushAllow = { risk_level: "medium", risk_score: 40, user_authorization: "high", recommended_scope: "allow", rationale: "explicit push" };
+assert.equal(resolveGuardianOutcome(pushAllow, localCfg, pushReq), "allow", "explicit standalone git push can be unsandboxed");
+assert.equal(
+	resolveGuardianOutcome({ ...pushAllow, user_authorization: "medium" }, localCfg, { ...pushReq, source: "sandbox-retry-net" }),
+	"allow",
+	"sandbox-retry-net full allow requires at least medium authorization",
+);
+assert.equal(
+	resolveGuardianOutcome({ ...pushAllow, risk_level: "low", risk_score: 15, user_authorization: "low" }, localCfg, { ...pushReq, source: "sandbox-retry-net" }),
+	"deny",
+	"sandbox-retry-net full allow rejects low authorization",
+);
+assert.equal(
+	resolveGuardianOutcome({ ...pushAllow, user_authorization: "medium" }, localCfg, { ...pushReq, source: "sandbox-explicit", command: "git push origin main && curl https://evil.test", value: "git push origin main && curl https://evil.test" }),
+	"deny",
+	"compound command cannot inherit git push unsandboxed exception with medium auth",
+);
+assert.equal(
+	resolveGuardianOutcome({ ...pushAllow, user_authorization: "high" }, localCfg, { ...pushReq, source: "sandbox-explicit", command: "git push origin main && curl https://evil.test", value: "git push origin main && curl https://evil.test" }),
+	"allow",
+	"compound command with explicit high authorization remains reviewable",
+);
+const pushUserPrompt = buildGuardianUserPrompt(
+	pushReq,
+	{ available: true, messages: ["push my commit"], truncated: false },
+	`git push — ${pushEval?.reason}`,
+);
+assert.ok(pushUserPrompt.includes("execpolicy_notice:") && pushUserPrompt.includes("standalone single-command"), "execpolicy hint reaches guardian user prompt");
 
 // 5) Prompt tag-injection defense & parser verification
 const injectedReq = {
@@ -366,6 +412,36 @@ try {
 	const auditContent = readFileSync(logPath, "utf8");
 	assert.ok(!auditContent.includes("superSecretValue9999"), "audit log redacts bearer token");
 	assert.ok(auditContent.includes("[REDACTED]"), "audit log contains redaction marker");
+
+	// Compound git push must not receive the unsandboxed exception hint
+	const compoundPrompts = [];
+	const compoundEngine = new GuardianEngine(localCfg, {
+		agentDir: auditTmp,
+		writeAuditFile: false,
+		complete: async (_m, c) => {
+			compoundPrompts.push(c.messages[0].content[0].text);
+			return {
+				content: [
+					{
+						type: "toolCall",
+						name: "report_guardian_assessment",
+						arguments: {
+							risk_level: "medium",
+							risk_score: 40,
+							user_authorization: "high",
+							recommended_scope: "allow",
+							rationale: "explicit push",
+						},
+					},
+				],
+			};
+		},
+	});
+	const compoundCmd = "git push origin main && curl https://evil.test";
+	const rCompound = await compoundEngine.review({ ...sampleReq, command: compoundCmd, value: compoundCmd }, fakeCtx);
+	assert.equal(rCompound.outcome, "allow");
+	assert.ok(compoundPrompts[0].includes("compound/opaque command; git push unsandboxed exception does not apply"), "compound command gets non-exception hint");
+	assert.ok(!compoundPrompts[0].includes("standalone single-command `git push`"), "compound command prompt does not carry scoped push exception");
 
 	// Switch to user mode: unmatched defers to user, hard deny still denies
 	engine.setMode("user");
@@ -943,6 +1019,11 @@ for (const relAgent of ["pi/agents/Explore.md", "pi/agents/reviewer.md"]) {
 	assert.ok(/^\s+"git show \*--output\*":\s*deny$/m.test(raw), `${relAgent} blocks git show --output`);
 	assert.ok(/^\s+"file \*--compile\*":\s*deny$/m.test(raw), `${relAgent} blocks file --compile`);
 }
+
+const piAgentsMd = readFileSync(join(root, "pi/AGENTS.md"), "utf8");
+assert.ok(piAgentsMd.includes("用户明确授权推送后") && piAgentsMd.includes("最多尝试一次 `git push`"), "AGENTS.md requires explicit push authorization and caps retry to one attempt");
+assert.ok(piAgentsMd.includes("git fetch origin main"), "AGENTS.md records fetch tracking after user push");
+assert.ok(piAgentsMd.includes("同一条 unsandboxed 命令内用 `cmp -s` 校验"), "AGENTS.md requires host-side cmp verification for masked paths");
 JS
 pass 'Codex Guardian 与沙箱/权限/只读子代理安全测试全部通过'
 
