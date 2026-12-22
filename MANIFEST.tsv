@@ -62,6 +62,7 @@ pi/extensions/vim-select.ts	~/.pi/agent/extensions/vim-select.ts	user	Pi Agent �
 pi/extensions/notify-alacritty-fallback.ts	~/.pi/agent/extensions/notify-alacritty-fallback.ts	user	Pi Agent 智能桌面通知扩展（窗口/tmux 面板聚焦免打扰、权限审查/等待确认自动推送、后台 tmux 与 Alacritty 兼容）
 pi/extensions/tmux-kitty-images.ts	~/.pi/agent/extensions/tmux-kitty-images.ts	user	Pi Agent Kitty 图形协议 tmux DCS 透传与用户粘贴/引用图片内联预览扩展
 pi/extensions/rich-tool-render.ts	~/.pi/agent/extensions/rich-tool-render.ts	user	Pi Agent 增强型 Bash 工具卡片渲染扩展（Shell 语法高亮与结构化输出着色）
+pi/extensions/omp-tail-preview.ts	~/.pi/agent/extensions/omp-tail-preview.ts	user	Pi Agent edit/write 工具卡片预览改为跟随尾部滚动（复用 pi-omp-tools 卡片机制，与 bash 预览一致）
 pi/extensions/codex-sandbox.ts	~/.pi/agent/extensions/codex-sandbox.ts	user	Pi Agent Codex 风格 bubblewrap 内核沙箱扩展（默认 workspace-write + 断网 + 密钥隐身 + 按需提权）
 pi/extensions/shared/	~/.pi/agent/extensions/shared/	user	Pi Agent 沙箱与敏感路径共享核心模块（codex-sandbox 与 tmux-shell 共用）	mirror
 pi/extensions/codex-guardian/	~/.pi/agent/extensions/codex-guardian/	user	Pi Agent Codex Guardian 自动审批扩展（execpolicy 前缀规则、可信/不可信隔离审查、沙箱提权与 pi-permission-system 统一裁决）	mirror
