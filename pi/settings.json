@@ -70,16 +70,25 @@
     "layout": {
       "left": ["model", "custom:thinking_level"],
       "right": ["context_pct", "cache_read", "cost", "custom:turn_metrics", "custom:todo_progress", "custom:last_prompt"],
-      "secondary": ["subagents"]
+      "secondary": ["custom:subagent_live"]
     },
     "hiddenExtensionStatusKeys": [
       "pi-permission-system",
       "pi-permission-system:unrestricted",
       "mcp",
       "bg-sessions",
-      "subscription-usage"
+      "subscription-usage",
+      "subagents"
     ],
     "customItems": [
+      {
+        "id": "subagent_live",
+        "statusKey": "subagent-live",
+        "position": "secondary",
+        "selfColorize": true,
+        "hideWhenMissing": true,
+        "excludeFromExtensionStatuses": true
+      },
       {
         "id": "thinking_level",
         "statusKey": "thinking-level",
