@@ -1,6 +1,6 @@
 # Manggo：Hyprland 下的中英翻译
 
-本机 `pacman -Q manggo` 记录为 `manggo 1.4.1-1`；`-1` 是 Arch 包的发布号，不是应用自己的版本号。命令为小写的 `manggo`，入口 `/usr/bin/manggo` 指向 `/opt/manggo/manggo`。包由 pacman 记录和升级；这里只作当日记录，普通装机不按固定版本处理。 [AUR manggo](https://aur.archlinux.org/packages/manggo) · [Manggo 更新清单](https://manggo.pylogmon.cn/assets/update-linux-amd64.json)
+本机 `pacman -Q manggo` 记录为 `manggo 1.4.2-1`；`-1` 是 Arch 包的发布号，不是应用自己的版本号。命令为小写的 `manggo`，入口 `/usr/bin/manggo` 指向 `/opt/manggo/manggo`。包由 pacman 记录和升级；这里只作当日记录，普通装机不按固定版本处理。2026-12-22 查询：AUR 为 1.4.2-1，上游更新清单已发布 1.4.3（更新日志显示仅窗口显示顺序与划词取词等修复，无 Hyprland 规则变更），仍以安装时为准。 [AUR manggo](https://aur.archlinux.org/packages/manggo) · [Manggo 更新清单](https://manggo.pylogmon.cn/assets/update-linux-amd64.json)
 
 ## 安装与恢复
 
@@ -10,8 +10,8 @@
 sudo pacman -S --needed xdg-desktop-portal xdg-desktop-portal-hyprland \
     xdg-desktop-portal-gtk luciole wl-clipboard libnotify gtk4-layer-shell \
     grim slurp
-yay -S --needed manggo          # 本机当前为 1.4.1-1，以安装时为准
-pacman -Q manggo                # manggo 1.4.1-1；-1 是 Arch 包发布号
+yay -S --needed manggo          # 本机当前为 1.4.2-1，以安装时为准
+pacman -Q manggo                # manggo 1.4.2-1；-1 是 Arch 包发布号
 manggo --version                # 上游应用版本；不保证带 Arch 的 -1
 command -v manggo               # /usr/bin/manggo
 ```
@@ -20,7 +20,7 @@ command -v manggo               # /usr/bin/manggo
 
 ### 旧版本地配方（回退）
 
-[`packages/manggo/PKGBUILD`](../packages/manggo/PKGBUILD) 固定为 1.3.9-0.1，已落后于当前本机的 1.4.1-1，只用于复现旧版或离线回退，不作为正常安装路径。它按上游 1.3.9 的目录把文件装到 `/opt/manggo/`，`/usr/bin/manggo` 是那里的符号链接；配方会下载并校验该版本的发布包。
+[`packages/manggo/PKGBUILD`](../packages/manggo/PKGBUILD) 固定为 1.3.9-0.1，已落后于当前本机的 1.4.2-1，只用于复现旧版或离线回退，不作为正常安装路径。它按上游 1.3.9 的目录把文件装到 `/opt/manggo/`，`/usr/bin/manggo` 是那里的符号链接；配方会下载并校验该版本的发布包。
 
 ```sh
 (cd packages/manggo && makepkg -si)
@@ -60,7 +60,7 @@ sudo pacman -Rns crow-translate
 
 在 Manggo 内开启开机自启后，应用生成 `~/.config/autostart/com.pylogmon.Manggo.desktop`。Hyprland/uwsm 会话通过 `xdg-desktop-autostart.target` 加载它，systemd 生成 `app-com.pylogmon.Manggo@autostart.service`。
 
-仓库保存的自启种子使用 `/usr/bin/manggo`，1.3.9 的本地配方和 1.4.1-1 的 AUR 包都有这个入口。MANIFEST 把它标记为 `state`：普通安装只在文件缺失时初始化，已有的应用生成文件、`Exec` 路径和 `X-GNOME-Autostart-enabled` 选择都保留。只有 `./install.sh --apply --restore-state` 才用种子覆盖。之后在 Manggo 内开关自启，仍由应用管理该文件。
+仓库保存的自启种子使用 `/usr/bin/manggo`，1.3.9 的本地配方和 1.4.2-1 的 AUR 包都有这个入口。MANIFEST 把它标记为 `state`：普通安装只在文件缺失时初始化，已有的应用生成文件、`Exec` 路径和 `X-GNOME-Autostart-enabled` 选择都保留。只有 `./install.sh --apply --restore-state` 才用种子覆盖。之后在 Manggo 内开关自启，仍由应用管理该文件。
 
 如需登录后只在托盘运行，在 Manggo 设置中关闭启动时打开设置窗口的选项。
 
@@ -72,6 +72,21 @@ systemctl --user is-active xdg-desktop-autostart.target
 # 下次登录后检查实际的自启服务：
 systemctl --user status app-com.pylogmon.Manggo@autostart.service
 ```
+
+## Hyprland 窗口规则
+
+[`hypr/rules.lua`](../hypr/rules.lua) 只保留两条 Manggo 静态规则：`manggo-float`（class `^(com\.pylogmon\.Manggo|manggo-passive)$`，`float = true`）和 `manggo-rounding`（class `^com\.pylogmon\.Manggo$`，`rounding = 12`）。两条规则都不设 `center`；`default-open-floating` 的 `negative:` class 匹配也排除了 Manggo 的两个 class。
+
+Manggo 1.4.2 起会在 Hyprland Lua 配置管理器（本机 Hyprland 0.57+）下通过 `hyprctl eval` 运行时注册自己的临时规则，并自行定位相关窗口：
+
+| 运行时规则 | 覆盖窗口 | 匹配 class | 关键属性 |
+|---|---|---|---|
+| `manggo-translation` | 翻译 / 输入翻译窗口 | `com\.pylogmon\.Manggo` | `float = true` |
+| `manggo-stream-selector` | 滚动截图来源选择 | `com\.pylogmon\.Manggo` | `float = true` |
+| `manggo-scroll-overlay` | 滚动截图覆盖层 | `com\.pylogmon\.Manggo` | `no_focus`、`no_anim`、`no_blur`、`no_shadow`、`no_dim`、`border_size = 0`、`rounding = 0` |
+| `manggo-passive` | 划词被动锚点窗口 | `manggo-passive` | `float = true`、`no_initial_focus`、`no_follow_mouse` |
+
+这几个 class 来自对 1.4.2 二进制的核实：`prepareHyprlandFloat` 与 `PrepareHyprlandScrolling` 均硬编码 `com\.pylogmon\.Manggo`，只有 `HyprlandPassiveID` 使用 `manggo-passive`。这些运行时规则在仓库静态规则之后注册，会覆盖同名属性（例如滚动覆盖层的 `rounding = 0` 覆盖 `manggo-rounding`）；应用还会通过 Hyprland IPC 调整翻译窗口、截图工具栏和结果面板的位置。因此不要再给 Manggo 加 `center = true` 之类的强制定位规则，否则会抵消 1.4.2 对 Hyprland 窗口定位的改进。若 `eval` 不可用，应用会尝试 `keyword windowrule` 兼容路径，无需在仓库重复其运行时规则。
 
 ## Hyprland Portal 路由
 

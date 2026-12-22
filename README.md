@@ -198,7 +198,7 @@ greetd 的两个文件（`/etc/greetd/config.toml`、`/etc/pam.d/greetd`）装�
 
 已作为依赖安装的包也算已安装。未记录只统计两份清单都没列出的显式安装包。
 
-换机器或重装时，先按说明用包管理器安装 Manggo（本机当前为 1.4.1-1，以安装时为准，不固定版本），再运行 `tool/mycfg-pkgs install` 并执行它打印的装包命令。最后运行 `./install.sh`，脚本结尾会提示缺包数量。 [Manggo 安装说明](docs/manggo.md)
+换机器或重装时，先按说明用包管理器安装 Manggo（本机当前为 1.4.2-1，以安装时为准，不固定版本），再运行 `tool/mycfg-pkgs install` 并执行它打印的装包命令。最后运行 `./install.sh`，脚本结尾会提示缺包数量。 [Manggo 安装说明](docs/manggo.md)
 
 这台机器的 `eza` 和 `delta` 位于 `/usr/bin/eza` 与 `/usr/bin/delta`，由官方仓库的 `eza` 和 `git-delta` 提供并由 pacman 管理更新；重装时按 `packages/official.txt` 安装即可。
 

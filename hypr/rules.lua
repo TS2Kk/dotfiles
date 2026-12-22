@@ -27,13 +27,14 @@ hl.layer_rule({
 
 -- Default: open new windows floating and centered (matching Niri's open-floating default).
 -- Declared first among window rules so app-specific rules below take precedence; excludes
--- fcitx5 candidate popups and Gemini mini overlays via Hyprland RE2 `negative:` match syntax
--- so cursor-anchored / bottom-right positioning is never overridden by `center`.
+-- fcitx5 candidate popups, Gemini mini overlays, and Manggo windows via Hyprland RE2
+-- `negative:` match syntax so cursor-anchored / compositor-positioned windows are never
+-- overridden by `center`.
 local default_float_rule = hl.window_rule({
     name = "default-open-floating",
     enabled = true,
     match = {
-        class = "negative:^fcitx$",
+        class = "negative:^(fcitx|com\\.pylogmon\\.Manggo|manggo-passive)$",
         title = "negative:^(Fcitx5 Input Window|Google Gemini|Stream to Cursor)$",
     },
     float = true,
@@ -114,21 +115,25 @@ hl.window_rule({
 })
 
 -- Manggo translator
+-- Manggo 1.4.2+ registers its own Hyprland Lua window rules at runtime (`hyprctl eval`) for
+-- the translation window, screenshot toolbar/result panels, scrolling overlays, stream
+-- selector and passive anchor, and positions them itself. Keep only a static float/rounding
+-- fallback with no `center` so our default rule cannot fight Manggo's own placement. The
+-- runtime scrolling-overlay rule (registered later) overrides rounding to 0 as needed.
+hl.window_rule({
+    name = "manggo-float",
+    match = {
+        class = "^(com\\.pylogmon\\.Manggo|manggo-passive)$",
+    },
+    float = true,
+})
+
 hl.window_rule({
     name = "manggo-rounding",
     match = {
         class = "^com\\.pylogmon\\.Manggo$",
     },
     rounding = 12,
-})
-
-hl.window_rule({
-    name = "manggo-translation-float",
-    match = {
-        class = "^com\\.pylogmon\\.Manggo$",
-        title = "^(翻译|Translation)$",
-    },
-    float = true,
 })
 
 -- Gemini Desktop Mini Chat & Speak-to-Window capsule: borderless transparent floating overlay at bottom-right
