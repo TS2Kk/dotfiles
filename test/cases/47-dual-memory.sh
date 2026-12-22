@@ -294,6 +294,75 @@ try {
 	assert.equal(stubbornRes.status, "error");
 	assert.equal(readMemoryFile(getProjectMemoryPath(projDir, agentDir)), beforeStubborn, "original file preserved when retry still exceeds hard limit");
 
+	// 5b) A consolidation retry after an await must not touch a captured ctx that became stale
+	let staleCtxFlag = false;
+	const staleCtx = {
+		get model() {
+			if (staleCtxFlag) throw new Error("stale ctx model");
+			return fakeModel;
+		},
+		get modelRegistry() {
+			if (staleCtxFlag) throw new Error("stale ctx modelRegistry");
+			return fakeCtx.modelRegistry;
+		},
+		get sessionManager() {
+			if (staleCtxFlag) throw new Error("stale ctx sessionManager");
+			return fakeCtx.sessionManager;
+		},
+	};
+	let staleCalls = 0;
+	const staleConsolidator = new MemoryConsolidator(
+		{ ...repoCfg, projectMaxChars: 80 },
+		{
+			agentDir,
+			writeAuditFile: false,
+			complete: async () => {
+				staleCalls += 1;
+				if (staleCalls === 1) {
+					staleCtxFlag = true;
+					return {
+						content: [
+							{
+								type: "toolCall",
+								name: "submit_memory_consolidation",
+								arguments: {
+									action: "update",
+									project_memory: "x".repeat(120),
+									summary: "超限触发重试",
+								},
+							},
+						],
+					};
+				}
+				return {
+					content: [
+						{
+							type: "toolCall",
+							name: "submit_memory_consolidation",
+							arguments: {
+								action: "update",
+								project_memory: "# Project\n- ok\n",
+								summary: "stale ctx retry ok",
+							},
+						},
+					],
+				};
+			},
+		},
+	);
+	const staleRes = await staleConsolidator.consolidate({
+		mode: "compact-only",
+		scopes: ["project"],
+		trigger: "manual",
+		cwd: projDir,
+		force: true,
+		ctx: staleCtx,
+	});
+	assert.equal(staleRes.status, "updated", "consolidation retry succeeds without dereferencing stale ctx");
+	assert.equal(staleCtxFlag, true, "stale ctx was actually triggered before retry");
+	assert.equal(staleRes.retries, 1);
+	assert.equal(staleCalls, 2);
+
 	// 6) Interactive bottom-docked settings panel (/memory with no args)
 	const mockTheme = { fg: (_c, s) => s, bold: (s) => s };
 	const panelCtx = {

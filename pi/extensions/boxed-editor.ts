@@ -255,12 +255,22 @@ function padContentPreservingCursor(line: string, targetWidth: number): string {
 
 class BoxedEditor extends CustomEditor {
 	private readonly ctx: ExtensionContext;
+	private readonly cwd: string;
+	private readonly fallbackTheme: EditorTheme;
 	private persistedHistory: string[];
 	private wrappedOnSubmit?: (text: string) => void;
 
 	constructor(tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager, ctx: ExtensionContext) {
 		super(tui, theme, keybindings, { paddingX: 0 });
 		this.ctx = ctx;
+		let cwd = process.cwd();
+		try {
+			cwd = ctx.cwd;
+		} catch {
+			// Stale ctx after reload/session replacement: keep a usable cwd fallback.
+		}
+		this.cwd = cwd;
+		this.fallbackTheme = theme;
 
 		// Wrap onSubmit so submitted [Image #N] tokens move cleanly into submitted registry
 		Object.defineProperty(this, "onSubmit", {
@@ -291,6 +301,16 @@ class BoxedEditor extends CustomEditor {
 
 		for (const item of this.persistedHistory) {
 			super.addToHistory(item);
+		}
+	}
+
+	private currentTheme(): EditorTheme {
+		try {
+			return this.ctx.ui.theme;
+		} catch {
+			// After /reload or session replacement the old ctx is stale; keep rendering with
+			// the theme captured at construction instead of crashing the TUI.
+			return this.fallbackTheme;
 		}
 	}
 
@@ -372,7 +392,7 @@ class BoxedEditor extends CustomEditor {
 	}
 
 	override insertTextAtCursor(text: string): void {
-		const images = extractStandaloneLocalImagePaths(text, this.ctx.cwd);
+		const images = extractStandaloneLocalImagePaths(text, this.cwd);
 		if (images && images.length > 0) {
 			this.insertImagePlaceholders(images);
 			return;
@@ -384,7 +404,7 @@ class BoxedEditor extends CustomEditor {
 		// Intercept bracketed paste containing standalone local image path(s) or file:// image URI(s)
 		if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~")) {
 			const pasted = data.slice(6, -6);
-			const images = extractStandaloneLocalImagePaths(pasted, this.ctx.cwd);
+			const images = extractStandaloneLocalImagePaths(pasted, this.cwd);
 			if (images && images.length > 0) {
 				this.insertImagePlaceholders(images);
 				return;
@@ -443,7 +463,7 @@ class BoxedEditor extends CustomEditor {
 			}
 		}
 
-		const thm = this.ctx.ui.theme;
+		const thm = this.currentTheme();
 		const b = (s: string) => this.borderColor(s);
 		const isBash = this.getText().trimStart().startsWith("!");
 		const promptGlyph = isBash ? thm.fg("bashMode", "$") : thm.fg("accent", ">");
@@ -493,14 +513,22 @@ export default function boxedEditorExtension(pi: ExtensionAPI): void {
 	let installTimer: ReturnType<typeof setTimeout> | undefined;
 
 	function installNow(ctx: ExtensionContext): void {
-		if (ctx.mode !== "tui") return;
-		ctx.ui.setEditorComponent(
-			(tui, theme, keybindings) => new BoxedEditor(tui, theme, keybindings, ctx),
-		);
+		try {
+			if (ctx.mode !== "tui") return;
+			ctx.ui.setEditorComponent(
+				(tui, theme, keybindings) => new BoxedEditor(tui, theme, keybindings, ctx),
+			);
+		} catch {
+			// Ignore stale ctx after reload/session replacement.
+		}
 	}
 
 	function scheduleInstall(ctx: ExtensionContext): void {
-		if (ctx.mode !== "tui") return;
+		try {
+			if (ctx.mode !== "tui") return;
+		} catch {
+			return;
+		}
 		if (installTimer) clearTimeout(installTimer);
 		// Defer one tick so our rounded-box editor installs after package session_start hooks (e.g. pi-powerline-footer)
 		installTimer = setTimeout(() => {

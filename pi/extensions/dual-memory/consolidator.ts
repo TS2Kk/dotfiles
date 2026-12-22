@@ -616,7 +616,13 @@ export class MemoryConsolidator {
 			});
 		}
 
-		const model = this.resolveModel(request.ctx);
+		// Snapshot the stable runtime objects up front so a retry after an await never
+		// dereferences a captured ExtensionContext that may be stale after /reload.
+		const requestCtx = request.ctx;
+		const model = this.resolveModel(requestCtx);
+		const sessionManager = requestCtx.sessionManager;
+		const modelRegistry = requestCtx.modelRegistry;
+		const safeCtx = { model, modelRegistry, sessionManager };
 		if (!model) {
 			return finish({
 				status: "error",
@@ -639,10 +645,10 @@ export class MemoryConsolidator {
 		const globalHash = computeSha256(existingGlobal);
 		const projectHash = computeSha256(existingProject);
 
-		const sessionState = this.getSessionState(request.ctx.sessionManager);
+		const sessionState = this.getSessionState(sessionManager);
 		const transcript =
 			request.mode === "extract"
-				? readIncrementalTranscript(request.ctx.sessionManager, request.force ? null : sessionState.watermark)
+				? readIncrementalTranscript(sessionManager, request.force ? null : sessionState.watermark)
 				: undefined;
 
 		const anyOverSoft =
@@ -706,7 +712,7 @@ export class MemoryConsolidator {
 					userPrompt,
 					effectiveThinking,
 					timeoutMs,
-					request.ctx,
+					safeCtx,
 					request.signal,
 				);
 

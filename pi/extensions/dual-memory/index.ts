@@ -55,6 +55,7 @@ function formatInjectionBlock(options: {
 export default function dualMemoryExtension(pi: ExtensionAPI): void {
 	const agentDir = resolveAgentDir();
 	let activeCtx: ExtensionContext | undefined;
+	let sessionEpoch = 0;
 
 	const consolidator = new MemoryConsolidator(loadMemoryConfig(agentDir), {
 		agentDir,
@@ -92,6 +93,7 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 	): void => {
 		if (consolidator.isRunning()) return;
 		const cwd = ctx.cwd || process.cwd();
+		const epoch = sessionEpoch;
 		setTransientStatus(ctx, "整理记忆中…");
 		void consolidator
 			.consolidate({
@@ -102,20 +104,25 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 				ctx,
 			})
 			.then((res) => {
-				setTransientStatus(ctx, undefined);
-				notifyConsolidation(ctx, res);
+				if (epoch !== sessionEpoch) return;
+				const uiCtx = activeCtx ?? ctx;
+				setTransientStatus(uiCtx, undefined);
+				notifyConsolidation(uiCtx, res);
 			})
 			.catch(() => {
-				setTransientStatus(ctx, undefined);
+				if (epoch !== sessionEpoch) return;
+				setTransientStatus(activeCtx ?? ctx, undefined);
 			});
 	};
 
 	pi.on("session_start", (_event, ctx) => {
+		sessionEpoch += 1;
 		activeCtx = ctx;
 		reloadConfig();
 	});
 
 	pi.on("session_switch", (_event, ctx) => {
+		sessionEpoch += 1;
 		activeCtx = ctx;
 		reloadConfig();
 	});
@@ -194,7 +201,9 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", async () => {
+		sessionEpoch += 1;
 		const ctx = activeCtx;
+		activeCtx = undefined;
 		setTransientStatus(ctx, undefined);
 		if (!ctx) return;
 		const cfg = consolidator.getConfig();
@@ -212,7 +221,6 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 				// Never block shutdown.
 			}
 		}
-		activeCtx = undefined;
 	});
 
 	pi.registerTool({

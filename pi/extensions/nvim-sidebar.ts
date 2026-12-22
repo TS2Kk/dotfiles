@@ -905,6 +905,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 	const expandedQuotaProviders = new Set<string>();
 
 	let activeCtx: ExtensionContext | undefined;
+	let sessionEpoch = 0;
 	let activeTui: ViewportLike | undefined;
 	let activeTheme: Theme | undefined;
 	let mountedWrapper: SidebarRoot | undefined;
@@ -954,19 +955,24 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		}
 	}
 
-	function rebuildTree(): void {
-		if (!activeCtx) return;
-		fileTree = buildNvimTree(activeCtx.cwd, expandedDirs, showHidden);
+	function rebuildTree(cwd?: string): void {
+		const target = cwd ?? activeCtx?.cwd;
+		if (!target) return;
+		fileTree = buildNvimTree(target, expandedDirs, showHidden);
 	}
 
 	async function refreshGitAndTree(): Promise<void> {
 		const ctx = activeCtx;
 		if (!ctx || ctx.mode !== "tui") return;
-		const nextGit = await fetchGitSnapshot(ctx.cwd);
-		if (activeCtx?.cwd !== ctx.cwd) return;
+		const epoch = sessionEpoch;
+		const cwd = ctx.cwd;
+		const sessionId = ctx.sessionManager.getSessionId();
+		const nextGit = await fetchGitSnapshot(cwd);
+		// Epoch changes on session start/switch/shutdown (including /reload).
+		if (epoch !== sessionEpoch) return;
 		gitState = nextGit;
-		rebuildTree();
-		sessions = loadProjectSessions(ctx.cwd, ctx.sessionManager.getSessionId());
+		rebuildTree(cwd);
+		sessions = loadProjectSessions(cwd, sessionId);
 		requestRender();
 	}
 
@@ -2031,6 +2037,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		sessionEpoch += 1;
 		attachProbe(ctx);
 		if (ctx.mode !== "tui") return;
 		startTimers();
@@ -2040,6 +2047,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_switch", async (_event, ctx) => {
+		sessionEpoch += 1;
 		activeCtx = ctx;
 		expandedDirs.clear();
 		attachProbe(ctx);
@@ -2093,6 +2101,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", async () => {
+		sessionEpoch += 1;
 		stopTimers();
 		unsubInput?.();
 		unsubInput = undefined;
@@ -2185,7 +2194,11 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 				setWidthAndRemount(n, true);
 			} else if (sub === "refresh") {
 				await Promise.all([refreshGitAndTree(), refreshAllQuotas()]);
-				ctx.ui.notify("Sidebar refreshed", "info");
+				try {
+					ctx.ui.notify("Sidebar refreshed", "info");
+				} catch {
+					// ctx may become stale if a reload/session switch raced this command.
+				}
 			} else {
 				ctx.ui.notify(
 					"Usage: /sidebar [on|off|toggle|files|git|sessions|hidden|width <22-56>|refresh]",
@@ -2217,10 +2230,13 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			const idx = labels.indexOf(picked);
 			const chosen = list[idx];
 			if (!chosen || chosen.isCurrent) return;
-			const res = await ctx.switchSession(chosen.filePath);
-			if (!res.cancelled) {
-				ctx.ui.notify(`Switched session: ${chosen.title}`, "info");
-			}
+			await ctx.switchSession(chosen.filePath, {
+				withSession: async (newCtx) => {
+					if (newCtx.mode === "tui" && newCtx.hasUI) {
+						newCtx.ui.notify(`Switched session: ${chosen.title}`, "info");
+					}
+				},
+			});
 		},
 	});
 }
