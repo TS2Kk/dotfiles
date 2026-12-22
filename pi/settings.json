@@ -23,25 +23,29 @@
   ],
   "compaction": {
     "enabled": true,
-    "reserveTokens": 131072,
-    "keepRecentTokens": 80000,
+    "reserveTokens": 32768,
+    "keepRecentTokens": 20000,
     "modelOverrides": {
-      "magpie/codex/gpt-6-luna": {
-        "reserveTokens": 32768,
-        "keepRecentTokens": 40000
-      },
-      "magpie/codex/gpt-5.6-luna": {
-        "reserveTokens": 32768,
-        "keepRecentTokens": 40000
-      },
-      "magpie/grok/grok-4.7": {
-        "reserveTokens": 32768,
-        "keepRecentTokens": 40000
-      },
-      "magpie/grok/grok-4.7@500k": {
-        "reserveTokens": 65536,
-        "keepRecentTokens": 50000
-      }
+      "deepseek/deepseek-flash": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "deepseek/deepseek-v4-pro": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "google/gemini-4-argon": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "google/gemini-4-carbon": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "google/gemini-4-hydrogen": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "google/gemini-4-neon": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "google/gemini-helium": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "opencode-go/claude-haiku-5-5": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "opencode-go/deepseek-v4.1-flash": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "opencode-go/deepseek-v4.1-flash-fast": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "opencode-go/glm-5.3": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "opencode-go/glm-5.3-flash": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "opencode-go/kimi-k3.1-pro": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "opencode-go/muse-ember-1.1": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "rainyun/deepseek-v4.1-flash-1214": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "magpie/rainyun/deepseek-v4.1-flash-1214": { "reserveTokens": 131072, "keepRecentTokens": 80000 },
+      "magpie/codex/gpt-6-luna": { "reserveTokens": 32768, "keepRecentTokens": 40000 },
+      "magpie/codex/gpt-5.6-luna": { "reserveTokens": 32768, "keepRecentTokens": 40000 },
+      "magpie/grok/grok-4.7": { "reserveTokens": 32768, "keepRecentTokens": 40000 },
+      "magpie/grok/grok-4.7@500k": { "reserveTokens": 65536, "keepRecentTokens": 50000 }
     }
   },
   "theme": "github-dark",
