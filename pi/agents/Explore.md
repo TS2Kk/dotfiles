@@ -1,7 +1,7 @@
 ---
 description: 快速只读代码库与配置检索子代理
 tools: read, grep, find, ls, bash
-model: opencode-go/deepseek-v4.1-flash
+model: magpie/rainyun/deepseek-v4.1-flash-1214
 thinking: low
 max_turns: 20
 prompt_mode: replace

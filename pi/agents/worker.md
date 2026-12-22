@@ -1,6 +1,6 @@
 ---
 description: 在独立 Git Worktree 中完成定向改码与验证的高速执行子代理
-model: opencode-go/deepseek-v4.1-flash
+model: magpie/rainyun/deepseek-v4.1-flash-1214
 thinking: high
 max_turns: 35
 prompt_mode: append

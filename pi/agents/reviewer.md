@@ -1,7 +1,7 @@
 ---
 description: 只读对抗性代码与安全审查子代理
 tools: read, grep, find, ls, bash
-model: opencode-go/kimi-k3.1-pro
+model: magpie/rainyun/deepseek-v4.1-flash-1214
 thinking: high
 max_turns: 35
 prompt_mode: replace

@@ -50,8 +50,8 @@ const { buildBwrapArgs, buildInteractiveStartArgv, buildSanitizedEnv, collectWor
 const localCfg = loadGuardianConfig({ agentDir: join(root, "pi") });
 assert.equal(localCfg.reviewer, "auto");
 assert.equal(localCfg.profile, "local");
-assert.equal(localCfg.provider, "opencode-go");
-assert.equal(localCfg.model, "deepseek-v4.1-flash-fast");
+assert.equal(localCfg.provider, "magpie");
+assert.equal(localCfg.model, "rainyun/deepseek-v4.1-flash-1214");
 assert.equal(localCfg.thinkingLevel, "low");
 assert.equal(localCfg.maxAutoApproveRisk, "medium");
 assert.equal(localCfg.strictAutoReview, true);
