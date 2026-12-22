@@ -498,7 +498,7 @@ try {
 	const makeWrappedCtx = () => ({ ...baseCtx, ui: sharedUi });
 
 	previewCtrl.attachContext(makeWrappedCtx());
-	assert.ok(statuses.get("subagent-live")?.includes("worker"), "footer status shows background agent");
+	assert.equal(statuses.size, 0, "bottom status bar publishes no status entries (above-editor bar only)");
 	assert.equal(widgets.has("agents"), true, "replaces built-in 'agents' widget above editor");
 
 	// Regression check: child subagent sessions load extensions in the same process and republish
@@ -695,7 +695,7 @@ try {
 	previewCtrl.onTurnStart(makeWrappedCtx());
 	await Promise.resolve();
 	assert.equal(widgets.has("agents"), false, "completed background agent clears after turn_start");
-	assert.equal(statuses.has("subagent-live"), false, "footer status clears when all subagents settled");
+	assert.equal(statuses.size, 0, "footer status stays empty when all subagents settle");
 
 	// /subagent abort works against active service agent
 	mockAgents[0].status = "running";
@@ -737,22 +737,21 @@ try {
 	rmSync(tmp, { recursive: true, force: true });
 }
 
-// 6) Repo pi/settings.json wires custom:subagent_live instead of dead built-in subagents stub
+// 6) Repo pi/settings.json keeps subagent status only above the editor (no bottom secondary row)
 const repoSettings = JSON.parse(readFileSync(join(root, "pi/settings.json"), "utf8"));
 assert.ok(
-	Array.isArray(repoSettings.powerline?.layout?.secondary) &&
-		repoSettings.powerline.layout.secondary.includes("custom:subagent_live"),
-	"pi/settings.json powerline secondary uses custom:subagent_live",
-);
-assert.ok(
-	!repoSettings.powerline.layout.secondary.includes("subagents"),
+	!repoSettings.powerline?.layout?.secondary?.includes("subagents"),
 	"pi/settings.json no longer uses dead built-in subagents segment",
 );
+assert.equal(
+	repoSettings.powerline?.customItems?.some((item) => item.id === "subagent_live"),
+	false,
+	"pi/settings.json no longer defines the bottom subagent_live custom item",
+);
+assert.deepEqual(repoSettings.powerline?.layout?.secondary, [], "powerline secondary row disabled");
 assert.ok(
-	repoSettings.powerline?.customItems?.some(
-		(item) => item.id === "subagent_live" && item.statusKey === "subagent-live",
-	),
-	"pi/settings.json defines customItem for subagent-live status",
+	repoSettings.powerline?.hiddenExtensionStatusKeys?.includes("subagent-live"),
+	"pi/settings.json hides any stray subagent-live extension status",
 );
 
 
@@ -838,7 +837,7 @@ assert.ok(
 		setStatus: (...args) => costUiMutations.push(["status", args[0]]),
 		setWidget: (...args) => costUiMutations.push(["widget", args[0]]),
 	};
-	const makeCostCtx = (sessionIdValue, ledgerRef, header = {}, mode = "tui", hasUI = true) => ({
+	const makeCostCtx = (sessionIdValue, ledgerRef, header = {}, mode = "tui", hasUI = true, sessionFile) => ({
 		cwd: costCwd,
 		mode,
 		hasUI,
@@ -847,6 +846,7 @@ assert.ok(
 			getSessionId: () => sessionIdValue,
 			getEntries: () => ledgerRef,
 			getHeader: () => ({ type: "session", ...header }),
+			getSessionFile: () => sessionFile,
 		},
 	});
 	const readCostState = () => JSON.parse(readFileSync(join(costAgentDir, "state", "cost-guard.json"), "utf8"));
@@ -949,6 +949,39 @@ assert.ok(
 	assert.ok(appendedUsage.length > 4, "non-TUI root session still bills subagent usage");
 
 	emitCost("session_shutdown", {}, rootPrintCtx);
+
+	// Backfill: child sessions under <parent>/tasks/ are billed even when the completion event was missed
+	const backfillParent = join(costTmp, "sessions", "parent-session.jsonl");
+	mkdirSync(join(costTmp, "sessions", "parent-session", "tasks"), { recursive: true });
+	const backfillChild = join(costTmp, "sessions", "parent-session", "tasks", "child-backfill.jsonl");
+	writeFileSync(
+		backfillChild,
+		[childLine({ type: "message", message: { role: "assistant", provider: "magpie", model: "m1", usage: usageObj(0.6) } })].join("\n") + "\n",
+		"utf8",
+	);
+	writeFileSync(backfillParent, JSON.stringify({ type: "session", version: 3, id: "backfill-session" }) + "\n", "utf8");
+	const backfillChild2 = join(costTmp, "sessions", "parent-session", "tasks", "child-start.jsonl");
+	writeFileSync(
+		backfillChild2,
+		[childLine({ type: "message", message: { role: "assistant", provider: "magpie", model: "m1", usage: usageObj(0.3) } })].join("\n") + "\n",
+		"utf8",
+	);
+	const backfillCtx = makeCostCtx("backfill-session", costLedger, {}, "tui", true, backfillParent);
+	emitCost("session_start", { type: "session_start" }, backfillCtx);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	const backfillEntries = appendedUsage.filter((r) => r.note === backfillChild);
+	const startEntries = appendedUsage.filter((r) => r.note === backfillChild2);
+	assert.equal(backfillEntries.length, 1, "session_start deferred backfill bills tasks directory child");
+	assert.equal(startEntries.length, 1, "session_start deferred backfill covers every tasks child");
+	assert.ok(Math.abs(backfillEntries[0].usage.cost.total - 0.6) < 1e-9);
+	assert.ok(Math.abs(startEntries[0].usage.cost.total - 0.3) < 1e-9);
+	// The service record pointing at the same child file must not bill it again.
+	costRecords[0].outputFile = backfillChild;
+	costRecords[0].status = "completed";
+	const countAfterBackfill = appendedUsage.length;
+	emitCost("agent_settled", {}, backfillCtx);
+	assert.equal(appendedUsage.length, countAfterBackfill, "service record and tasks scan do not double bill the same file");
+	emitCost("session_shutdown", {}, backfillCtx);
 	if (previousAgentDirEnv === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = previousAgentDirEnv;
 	rmSync(costTmp, { recursive: true, force: true });

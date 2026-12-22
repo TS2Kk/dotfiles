@@ -27,7 +27,6 @@ const SUBAGENTS_SERVICE_KEY = Symbol.for("@gotgenes/pi-subagents:service");
 // Same widget key as `@gotgenes/pi-subagents`'s AgentWidget so our 1-line status bar
 // cleanly replaces the built-in multi-line ASCII tree above the editor.
 const AGENTS_WIDGET_KEY = "agents";
-const STATUS_KEY = "subagent-live";
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 const CARD_TICK_MS = 100;
 const WIDGET_TICK_MS = 100;
@@ -419,7 +418,6 @@ export class SubagentPreviewController {
 	private reclaimScheduled = false;
 	private widgetTimer: ReturnType<typeof setInterval> | undefined;
 	private spinnerFrame = 0;
-	private lastStatusText: string | undefined;
 
 	private readonly activeForegroundCalls = new Map<string, ActiveToolCallEntry>();
 	private readonly settledForegroundCalls = new Map<string, ActiveToolCallEntry>();
@@ -453,7 +451,7 @@ export class SubagentPreviewController {
 		captureSubagentsService();
 		const uiChanged = this.lastUiRef !== undefined && ctx.ui !== this.lastUiRef;
 		if (uiChanged) {
-			this.clearWidgetAndStatus();
+			this.clearWidget();
 		}
 		this.lastUiRef = ctx.ui;
 		this.activeCtx = ctx;
@@ -462,7 +460,7 @@ export class SubagentPreviewController {
 
 	detach(): void {
 		this.stopWidgetTimer();
-		this.clearWidgetAndStatus();
+		this.clearWidget();
 		this.activeForegroundCalls.clear();
 		this.settledForegroundCalls.clear();
 		this.latestUpdatesByAgentId.clear();
@@ -476,7 +474,7 @@ export class SubagentPreviewController {
 	onTurnStart(ctx?: ExtensionContext): void {
 		if (ctx) {
 			if (this.lastUiRef !== undefined && ctx.ui !== this.lastUiRef) {
-				this.clearWidgetAndStatus();
+				this.clearWidget();
 			}
 			this.lastUiRef = ctx.ui;
 			this.activeCtx = ctx;
@@ -841,31 +839,6 @@ export class SubagentPreviewController {
 		});
 	}
 
-	private formatFooterStatus(snapshots: readonly LiveSubagentSnapshot[], theme: Theme): string | undefined {
-		const running = snapshots.filter((s) => s.status === "running");
-		const queued = snapshots.filter((s) => s.status === "queued");
-		if (running.length === 0 && queued.length === 0) return undefined;
-
-		const frame = SPINNER_FRAMES[this.spinnerFrame % SPINNER_FRAMES.length];
-		if (running.length === 1 && queued.length === 0) {
-			const item = running[0];
-			const parts = [item.displayName];
-			if (item.toolUses > 0) parts.push(`${item.toolUses} tools`);
-			parts.push(formatDuration(Date.now() - item.startedAt));
-			return theme.fg("accent", `${frame} ${parts.join(" · ")}`);
-		}
-
-		const bits: string[] = [];
-		if (running.length > 0) {
-			const names = [...new Set(running.map((r) => r.displayName))].slice(0, 2).join(", ");
-			bits.push(`${running.length} subagent${running.length > 1 ? "s" : ""} (${names})`);
-		}
-		if (queued.length > 0) {
-			bits.push(`${queued.length} queued`);
-		}
-		return theme.fg("accent", `${frame} ${bits.join(" · ")}`);
-	}
-
 	/**
 	 * Select which snapshots feed the strictly 1-line above-editor `"agents"` bar:
 	 * - Background agents: always shown when active or recently finished (lingers 1 turn).
@@ -999,7 +972,7 @@ export class SubagentPreviewController {
 		}
 	}
 
-	private clearWidgetAndStatus(): void {
+	private clearWidget(): void {
 		if (this.activeCtx?.mode === "tui" && this.activeCtx.hasUI) {
 			if (this.widgetRegistered) {
 				this.selfUpdatingWidget = true;
@@ -1009,14 +982,10 @@ export class SubagentPreviewController {
 					this.selfUpdatingWidget = false;
 				}
 			}
-			if (this.lastStatusText !== undefined) {
-				this.activeCtx.ui.setStatus(STATUS_KEY, undefined);
-			}
 		}
 		this.widgetRegistered = false;
 		this.widgetNeedsRemount = false;
 		this.widgetTui = undefined;
-		this.lastStatusText = undefined;
 	}
 
 	refreshLiveUI(): void {
@@ -1037,13 +1006,6 @@ export class SubagentPreviewController {
 
 		for (const [key] of this.finishedTurnAge) {
 			if (!snapshots.some((s) => (s.id ?? s.key) === key)) this.finishedTurnAge.delete(key);
-		}
-
-		// Update footer status (tracks BOTH foreground and background subagents)
-		const nextStatus = anyActive ? this.formatFooterStatus(snapshots, ctx.ui.theme) : undefined;
-		if (nextStatus !== this.lastStatusText) {
-			ctx.ui.setStatus(STATUS_KEY, nextStatus);
-			this.lastStatusText = nextStatus;
 		}
 
 		// Mount or update the strictly 1-line `"agents"` status bar above the editor

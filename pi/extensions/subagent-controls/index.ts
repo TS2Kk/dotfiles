@@ -309,6 +309,7 @@ export default function subagentControlsExtension(pi: ExtensionAPI): void {
 		syncDate();
 		// Read-side flush: a finished subagent's spend may not be billed until the next event.
 		billFinishedSubagents(false);
+		billTaskDirectorySubagents(false);
 		const entries = ledgerEntries();
 		const sessionToday = ledgerDayCost(entries, currentDate);
 		const contribution = Math.max(0, sessionToday - sessionOffsetUsd);
@@ -341,13 +342,11 @@ export default function subagentControlsExtension(pi: ExtensionAPI): void {
 		}
 	};
 
-	const billSubagentRecords = (records: Iterable<{ id: string; outputFile?: string }>, notify: boolean): boolean => {
+	const billOutputFiles = (outputFiles: Iterable<string>, notify: boolean): boolean => {
 		if (!rootSession) return false;
 		if (typeof pi.appendUsage !== "function") return false;
 		let appended = false;
-		for (const record of records) {
-			const outputFile = record.outputFile;
-			if (!outputFile) continue;
+		for (const outputFile of outputFiles) {
 			const cumulative = readSubagentUsage(outputFile);
 			if (cumulative.size === 0) continue;
 			const billed = billedUsageForFile(ledgerEntries(), outputFile);
@@ -367,11 +366,19 @@ export default function subagentControlsExtension(pi: ExtensionAPI): void {
 		return appended;
 	};
 
+	const recordOutputFiles = (records: Iterable<{ id: string; outputFile?: string }>): string[] => {
+		const files: string[] = [];
+		for (const record of records) {
+			if (record.outputFile) files.push(record.outputFile);
+		}
+		return files;
+	};
+
 	const billSubagentRuns = (agentId: string, notify = true): boolean => {
 		const service = getSubagentsService();
 		if (!service) return false;
-		return billSubagentRecords(
-			service.listAgents().filter((record) => record.id === agentId),
+		return billOutputFiles(
+			recordOutputFiles(service.listAgents().filter((record) => record.id === agentId)),
 			notify,
 		);
 	};
@@ -379,10 +386,28 @@ export default function subagentControlsExtension(pi: ExtensionAPI): void {
 	const billFinishedSubagents = (notify = true): boolean => {
 		const service = getSubagentsService();
 		if (!service) return false;
-		return billSubagentRecords(
-			service.listAgents().filter((record) => record.status !== "running" && record.status !== "queued"),
+		return billOutputFiles(
+			recordOutputFiles(service.listAgents().filter((record) => record.status !== "running" && record.status !== "queued")),
 			notify,
 		);
+	};
+
+	/** Child sessions of this parent live under `<parent-session-dir>/<parent-basename>/tasks/`. */
+	const billTaskDirectorySubagents = (notify = false): boolean => {
+		if (!rootSession) return false;
+		let files: string[];
+		try {
+			const manager = costCtx?.sessionManager as { getSessionFile?: () => string | undefined } | undefined;
+			const parentFile = typeof manager?.getSessionFile === "function" ? manager.getSessionFile() : undefined;
+			if (!parentFile) return false;
+			const tasksDir = path.join(path.dirname(parentFile), path.basename(parentFile, ".jsonl"), "tasks");
+			const names = fs.readdirSync(tasksDir);
+			files = names.filter((name) => name.endsWith(".jsonl")).map((name) => path.join(tasksDir, name));
+		} catch {
+			return false;
+		}
+		if (files.length === 0) return false;
+		return billOutputFiles(files, notify);
 	};
 
 	const scheduleSubagentBilling = (agentId: string): void => {
@@ -423,8 +448,12 @@ export default function subagentControlsExtension(pi: ExtensionAPI): void {
 		else captureSubagentsService();
 		preview.attachContext(ctx);
 		// pi-subagents rebuilds its records in its own `session_start` handler, which runs after
-		// ours (local extensions load first), so backfill billing on the next tick.
-		scheduleAfter(0, () => billFinishedSubagents(true));
+		// ours (local extensions load first), so backfill billing on the next tick. The task
+		// directory scan also picks up child sessions from before a restart / missed events.
+		scheduleAfter(0, () => {
+			billFinishedSubagents(true);
+			billTaskDirectorySubagents(false);
+		});
 	});
 
 	pi.on("session_shutdown", (_event: unknown, ctx?: ExtensionContext) => {
@@ -433,6 +462,7 @@ export default function subagentControlsExtension(pi: ExtensionAPI): void {
 		clearPendingTimers();
 		if (rootSession) {
 			billFinishedSubagents(false);
+			billTaskDirectorySubagents(false);
 			refreshCostGuard(costCtx, 0, false);
 		}
 		preview.detach();
@@ -505,7 +535,9 @@ export default function subagentControlsExtension(pi: ExtensionAPI): void {
 
 	pi.on("agent_settled", (_event: unknown, ctx: ExtensionContext) => {
 		if (!rootSession || isSubagentChildSession(ctx)) return;
-		billFinishedSubagents(true);
+		if (ctx) costCtx = ctx;
+		billFinishedSubagents(false);
+		billTaskDirectorySubagents(false);
 		refreshCostGuard(ctx, 0, true);
 	});
 
