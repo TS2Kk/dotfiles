@@ -40,12 +40,12 @@ const { getMemoryArgumentCompletions, handleMemoryCommand } = await loadMod(
 );
 const dualMemoryExt = await loadMod("pi/extensions/dual-memory/index.ts");
 
-// 1) Repo default config uses rainyun/deepseek-v4.1-flash-1214 and 4000/6000 hard limits
+// 1) Repo default config uses magpie/rainyun/deepseek-v4.1-flash-1214 and 4000/6000 hard limits
 const repoCfg = loadMemoryConfig(join(root, "pi"));
 assert.equal(repoCfg.autoExtract, true);
 assert.equal(repoCfg.autoCompact, true);
-assert.equal(repoCfg.provider, "rainyun");
-assert.equal(repoCfg.model, "deepseek-v4.1-flash-1214");
+assert.equal(repoCfg.provider, "magpie");
+assert.equal(repoCfg.model, "rainyun/deepseek-v4.1-flash-1214");
 assert.equal(repoCfg.thinkingLevel, "low");
 assert.equal(repoCfg.globalMaxChars, 4000);
 assert.equal(repoCfg.projectMaxChars, 6000);
@@ -53,8 +53,8 @@ assert.equal(repoCfg.softCompactRatio, 0.8);
 assert.equal(repoCfg.compactTargetRatio, 0.75);
 
 const defaultCfg = getDefaultMemoryConfig();
-assert.equal(defaultCfg.provider, "rainyun");
-assert.equal(defaultCfg.model, "deepseek-v4.1-flash-1214");
+assert.equal(defaultCfg.provider, "magpie");
+assert.equal(defaultCfg.model, "rainyun/deepseek-v4.1-flash-1214");
 
 // 2) Sanitizer rejects secrets & hidden Unicode, redacts tokens
 const fakeGhToken = ["ghp", "1234567890abcdefghij1234567890abcdef"].join("_");
@@ -177,8 +177,8 @@ try {
 
 	// 5) Consolidator: over-limit retry succeeds on 2nd attempt, advances watermark, writes audit log & usage
 	const fakeModel = {
-		provider: "rainyun",
-		id: "deepseek-v4.1-flash-1214",
+		provider: "magpie",
+		id: "rainyun/deepseek-v4.1-flash-1214",
 		api: "openai-completions",
 		reasoning: true,
 		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" },
@@ -387,7 +387,7 @@ try {
 				assert.ok(frame[0].includes("─"), "bottom panel has horizontal top divider");
 				assert.ok(frame.some((l) => l.includes("Pi Dual Memory")), "panel header rendered");
 				assert.ok(frame.some((l) => l.includes("自动整理提取") && l.includes("开启")));
-				assert.ok(frame.some((l) => l.includes("rainyun/deepseek-v4.1-flash-1214")));
+				assert.ok(frame.some((l) => l.includes("magpie/rainyun/deepseek-v4.1-flash-1214")));
 				// Row 0: toggle autoExtract on -> off
 				comp.handleInput("\r");
 				assert.equal(consolidator.getConfig().autoExtract, false);

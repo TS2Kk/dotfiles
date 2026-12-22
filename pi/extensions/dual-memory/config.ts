@@ -36,8 +36,8 @@ export function getDefaultMemoryConfig(): DualMemoryConfig {
 	return {
 		autoExtract: true,
 		autoCompact: true,
-		provider: "rainyun",
-		model: "deepseek-v4.1-flash-1214",
+		provider: "magpie",
+		model: "rainyun/deepseek-v4.1-flash-1214",
 		thinkingLevel: "low",
 		globalMaxChars: 4000,
 		projectMaxChars: 6000,

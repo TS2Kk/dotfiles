@@ -21,6 +21,29 @@
     "magpie/codex/gpt-6-luna",
     "magpie/rainyun/deepseek-v4.1-flash-1214"
   ],
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 131072,
+    "keepRecentTokens": 80000,
+    "modelOverrides": {
+      "magpie/codex/gpt-6-luna": {
+        "reserveTokens": 32768,
+        "keepRecentTokens": 40000
+      },
+      "magpie/codex/gpt-5.6-luna": {
+        "reserveTokens": 32768,
+        "keepRecentTokens": 40000
+      },
+      "magpie/grok/grok-4.7": {
+        "reserveTokens": 32768,
+        "keepRecentTokens": 40000
+      },
+      "magpie/grok/grok-4.7@500k": {
+        "reserveTokens": 65536,
+        "keepRecentTokens": 50000
+      }
+    }
+  },
   "theme": "github-dark",
   "quietStartup": "header",
   "tuiMode": "fullscreen",
