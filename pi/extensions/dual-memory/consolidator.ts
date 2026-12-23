@@ -392,13 +392,25 @@ export class MemoryConsolidator {
 		this.breaker.reset();
 	}
 
-	resolveModel(ctx: Pick<ExtensionContext, "model" | "modelRegistry">): Model<any> | undefined {
+	getModelSelection(ctx: Pick<ExtensionContext, "model" | "modelRegistry">): {
+		model: Model<any> | undefined;
+		source: "configured" | "fallback" | "session";
+		configuredSpec?: string;
+	} {
 		const { provider, model } = this.config;
-		if (provider && model && ctx.modelRegistry) {
-			const configured = ctx.modelRegistry.find(provider, model);
-			if (configured) return configured;
+		if (provider && model) {
+			const configured = ctx.modelRegistry?.find(provider, model);
+			return {
+				model: configured ?? ctx.model,
+				source: configured ? "configured" : "fallback",
+				configuredSpec: `${provider}/${model}`,
+			};
 		}
-		return ctx.model;
+		return { model: ctx.model, source: "session" };
+	}
+
+	resolveModel(ctx: Pick<ExtensionContext, "model" | "modelRegistry">): Model<any> | undefined {
+		return this.getModelSelection(ctx).model;
 	}
 
 	getSessionState(sessionManager?: SessionManagerLike): {

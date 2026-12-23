@@ -11,11 +11,13 @@ REPO="${REPO%/*}"
 MANIFEST="$REPO/MANIFEST.tsv"
 APPLY=0
 RESTORE_STATE=0
+PI_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --apply) [[ "$APPLY" -eq 0 ]] || exit 2; APPLY=1 ;;
     --restore-state) [[ "$RESTORE_STATE" -eq 0 ]] || exit 2; RESTORE_STATE=1 ;;
-    *) echo '用法：install.sh [--apply] [--restore-state]' >&2; exit 2 ;;
+    --pi) [[ "$PI_ONLY" -eq 0 ]] || exit 2; PI_ONLY=1 ;;
+    *) echo '用法：install.sh [--apply] [--restore-state] [--pi]' >&2; exit 2 ;;
   esac
 done
 
@@ -93,6 +95,12 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   mode="$MANIFEST_MODE"
   desc="$MANIFEST_DESC"
   extra="$MANIFEST_EXTRA"
+  if [[ "$PI_ONLY" -eq 1 ]]; then
+    case "$src" in
+      pi/*|local/bin/mycfg-pi-compaction) ;;
+      *) continue ;;
+    esac
+  fi
   if [[ ! -e "$REPO/$src" ]]; then
     printf '无效 MANIFEST 条目（源文件不存在）：%s\n' "$src" >&2
     exit 1
@@ -173,6 +181,8 @@ if [[ "${#state_policy_drifts[@]}" -gt 0 ]]; then
   done
   echo "请用 diff -u 核对并按需定向合并，或确认后运行 install.sh --apply --restore-state。"
 fi
+
+if [[ "$PI_ONLY" -eq 1 ]]; then exit 0; fi
 
 # 首次安装只补齐缺失的 MIME 键；已有用户选择和其他 MIME 组保持原样。
 mime_helper="$REPO/local/bin/mycfg-desktop"

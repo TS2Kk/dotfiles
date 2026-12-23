@@ -128,6 +128,18 @@ function cyclePreset<T extends number>(presets: readonly T[], current: number, d
 	return presets[(idx + delta + presets.length) % presets.length];
 }
 
+function describeMemoryModel(consolidator: MemoryConsolidator, ctx: ExtensionCommandContext) {
+	const { model, source, configuredSpec } = consolidator.getModelSelection(ctx);
+	const actual = model ? `${model.provider}/${model.id}` : "无可用模型";
+	const value =
+		source === "session"
+			? `跟随主会话 · 实际 ${actual}`
+			: source === "fallback"
+				? `配置模型未找到 · 实际 ${actual}`
+				: actual;
+	return { model, source, configuredSpec, value };
+}
+
 export function formatMemoryStatusReport(
 	consolidator: MemoryConsolidator,
 	ctx: ExtensionCommandContext,
@@ -137,15 +149,12 @@ export function formatMemoryStatusReport(
 	const cwd = ctx.cwd || process.cwd();
 	const gStat = inspectMemoryFile("global", getGlobalMemoryPath(agentDir), cfg.globalMaxChars, cfg.softCompactRatio);
 	const pStat = inspectMemoryFile("project", getProjectMemoryPath(cwd, agentDir), cfg.projectMaxChars, cfg.softCompactRatio);
-	const resolvedModel = consolidator.resolveModel(ctx);
-	const effectiveThinking = resolveEffectiveThinkingLevel(resolvedModel, cfg.thinkingLevel);
+	const { model, source, configuredSpec, value } = describeMemoryModel(consolidator, ctx);
+	const effectiveThinking = resolveEffectiveThinkingLevel(model, cfg.thinkingLevel);
 	const stats = consolidator.getStats();
 	const breakerMs = consolidator.breakerRemainingMs();
 
-	const modelText =
-		cfg.provider && cfg.model
-			? `${cfg.provider}/${cfg.model}${resolvedModel ? "" : " (未找到，回退会话模型)"}`
-			: `跟随主会话 (${resolvedModel ? `${resolvedModel.provider}/${resolvedModel.id}` : "未选定"})`;
+	const modelText = source === "fallback" ? `${value}（配置 ${configuredSpec}）` : value;
 	const thinkingText =
 		effectiveThinking === cfg.thinkingLevel
 			? effectiveThinking
@@ -285,22 +294,8 @@ async function openMemorySettingsPanel(
 				const gStat = inspectMemoryFile("global", getGlobalMemoryPath(agentDir), cfg.globalMaxChars, cfg.softCompactRatio);
 				const pStat = inspectMemoryFile("project", getProjectMemoryPath(cwd, agentDir), cfg.projectMaxChars, cfg.softCompactRatio);
 
-				const configuredFound =
-					cfg.provider && cfg.model ? ctx.modelRegistry.find(cfg.provider, cfg.model) : undefined;
-				const activeModel = consolidator.resolveModel(ctx);
-				const effectiveThinking = resolveEffectiveThinkingLevel(activeModel, cfg.thinkingLevel);
-
-				let modelValue: string;
-				let modelColor: MainRowDef["valueColor"] = "accent";
-				if (cfg.provider && cfg.model) {
-					modelValue = configuredFound
-						? `${cfg.provider}/${cfg.model}`
-						: `${cfg.provider}/${cfg.model} (回退)`;
-					modelColor = configuredFound ? "accent" : "warning";
-				} else {
-					modelValue = activeModel ? `跟随会话 (${activeModel.id})` : "跟随会话";
-					modelColor = "muted";
-				}
+				const { model, source, configuredSpec, value: modelValue } = describeMemoryModel(consolidator, ctx);
+				const effectiveThinking = resolveEffectiveThinkingLevel(model, cfg.thinkingLevel);
 
 				const thinkingValue =
 					effectiveThinking === cfg.thinkingLevel
@@ -330,7 +325,7 @@ async function openMemorySettingsPanel(
 						label: "自动整理提取",
 						value: cfg.autoExtract ? "● 开启" : "○ 关闭",
 						valueColor: cfg.autoExtract ? "success" : "muted",
-						description: "会话停顿、压缩前或切换会话前自动后台提取并合并长期记忆",
+						description: "回合结束后后台提取长期记忆，切换会话或退出时补充提取",
 					},
 					{
 						id: "autoCompact",
@@ -343,8 +338,10 @@ async function openMemorySettingsPanel(
 						id: "model",
 						label: "整理模型",
 						value: modelValue,
-						valueColor: modelColor,
-						description: "自动提取与整理使用的模型，回车进入列表切换",
+						valueColor: source === "fallback" ? "warning" : source === "session" ? "muted" : "accent",
+						description: source === "fallback"
+							? `当前配置 ${configuredSpec}，回车进入列表切换`
+							: "自动提取与整理使用的模型，回车进入列表切换",
 					},
 					{
 						id: "thinking",

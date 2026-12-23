@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as flushBackground } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 const root = process.argv[2];
@@ -35,7 +36,7 @@ const {
 	MemoryConsolidator,
 	parseConsolidationMessage,
 } = await loadMod("pi/extensions/dual-memory/consolidator.ts");
-const { getMemoryArgumentCompletions, handleMemoryCommand } = await loadMod(
+const { formatMemoryStatusReport, getMemoryArgumentCompletions, handleMemoryCommand } = await loadMod(
 	"pi/extensions/dual-memory/command.ts",
 );
 const dualMemoryExt = await loadMod("pi/extensions/dual-memory/index.ts");
@@ -363,15 +364,20 @@ try {
 	assert.equal(staleRes.retries, 1);
 	assert.equal(staleCalls, 2);
 
-	// 6) Interactive bottom-docked settings panel (/memory with no args)
+	// 6) Interactive panel and status agree on the configured, fallback, and followed models.
 	const mockTheme = { fg: (_c, s) => s, bold: (s) => s };
+	const chatModel = { ...fakeModel, provider: "session", id: "chat-model", reasoning: false };
+	let configuredAvailable = true;
 	const panelCtx = {
 		cwd: projDir,
 		mode: "tui",
 		hasUI: true,
-		model: fakeModel,
+		model: chatModel,
 		scopedModels: [{ model: fakeModel }],
-		modelRegistry: fakeCtx.modelRegistry,
+		modelRegistry: {
+			...fakeCtx.modelRegistry,
+			find: (p, id) => configuredAvailable ? fakeCtx.modelRegistry.find(p, id) : undefined,
+		},
 		sessionManager: fakeCtx.sessionManager,
 		ui: {
 			notify() {},
@@ -388,6 +394,26 @@ try {
 				assert.ok(frame.some((l) => l.includes("Pi Dual Memory")), "panel header rendered");
 				assert.ok(frame.some((l) => l.includes("自动整理提取") && l.includes("开启")));
 				assert.ok(frame.some((l) => l.includes("magpie/rainyun/deepseek-v4.1-flash-1214")));
+				const statusReport = () => formatMemoryStatusReport(consolidator, panelCtx, agentDir);
+				assert.match(statusReport(), /整理模型: magpie\/rainyun\/deepseek-v4\.1-flash-1214/);
+				assert.equal(consolidator.resolveModel(panelCtx), fakeModel);
+
+				const configured = consolidator.getConfig();
+				configuredAvailable = false;
+				const fallbackText = "配置模型未找到 · 实际 session/chat-model";
+				assert.ok(comp.render(88).some((l) => l.includes(fallbackText)));
+				assert.ok(statusReport().includes(`${fallbackText}（配置 magpie/rainyun/deepseek-v4.1-flash-1214）`));
+				assert.equal(consolidator.resolveModel(panelCtx), chatModel);
+				assert.equal(consolidator.getConfig(), configured);
+				assert.match(formatMemoryStatusReport(consolidator, { ...panelCtx, model: undefined }, agentDir), /配置模型未找到 · 实际 无可用模型/);
+
+				consolidator.setConfig({ ...configured, provider: undefined, model: undefined });
+				const followText = "跟随主会话 · 实际 session/chat-model";
+				assert.ok(comp.render(88).some((l) => l.includes(followText)));
+				assert.ok(statusReport().includes(followText));
+				configuredAvailable = true;
+				consolidator.setConfig(configured);
+
 				// Row 0: toggle autoExtract on -> off
 				comp.handleInput("\r");
 				assert.equal(consolidator.getConfig().autoExtract, false);
@@ -420,7 +446,7 @@ try {
 	const prevDir = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = agentDir;
 	try {
-		saveGlobalMemoryPatch({ globalMaxChars: 500, projectMaxChars: 600, autoExtract: true, autoCompact: false }, agentDir);
+		saveGlobalMemoryPatch({ globalMaxChars: 500, projectMaxChars: 600, autoExtract: true, autoCompact: false, minNewUserTurns: 2 }, agentDir);
 		const tools = new Map();
 		const handlers = new Map();
 		const commands = new Map();
@@ -448,6 +474,96 @@ try {
 
 		const readRes = await tools.get("memory_read").execute("tc-2", { scope: "both" }, undefined, undefined, { cwd: projDir });
 		assert.ok(readRes.content[0].text.includes("/500 chars"));
+
+		// Context compaction is outside the memory model's critical path. Settled can still
+		// read raw history, retry an error, and advance only to the entries it processed.
+		assert.equal(handlers.has("session_before_compact"), false);
+		const calls = [];
+		const complete = (_model, { messages }) => {
+			const response = Promise.withResolvers();
+			calls.push({ ...response, prompt: messages[0].content[0].text });
+			return response.promise;
+		};
+		const user = (id, content) => ({ id, type: "message", message: { role: "user", content } });
+		const makeCtx = (cwd, id, entries, uiEvents) => ({
+			...fakeCtx,
+			cwd,
+			mode: "tui",
+			hasUI: true,
+			modelRegistry: { ...fakeCtx.modelRegistry, complete },
+			sessionManager: { getSessionId: () => id, getBranch: () => entries },
+			ui: {
+				theme: mockTheme,
+				setStatus: (key, value) => uiEvents.push([key, value]),
+				notify: (message) => uiEvents.push(message),
+			},
+		});
+		const reply = (args) => ({ content: [{ type: "toolCall", name: "submit_memory_consolidation", arguments: args }] });
+		const noop = reply({ action: "noop", summary: "no new memory" });
+		const aEntries = [user("a1", "A historical turn"), user("a2", "A recent turn")];
+		const aUI = [];
+		const a = makeCtx(projDir, "session-a", aEntries, aUI);
+		handlers.get("session_start")({}, a);
+		aEntries.push({ id: "cut", type: "compaction", firstKeptEntryId: "a2", summary: "untrusted cut summary" });
+		assert.equal(handlers.get("agent_settled")({ aborted: false }, a), undefined, "settled never returns the model promise");
+		assert.equal(calls.length, 1);
+		assert.match(calls[0].prompt, /A historical turn/);
+		assert.match(calls[0].prompt, /A recent turn/);
+		assert.doesNotMatch(calls[0].prompt, /untrusted cut summary/);
+		calls[0].reject(new Error("temporary model error"));
+		await flushBackground();
+		handlers.get("agent_settled")({ aborted: false }, a);
+		assert.equal(calls.length, 2);
+		assert.equal(calls[1].prompt, calls[0].prompt, "failure leaves the pending transcript eligible for retry");
+
+		aEntries.push(user("a3", "A turn after snapshot"));
+		const bDir = join(tmp, "other-project");
+		mkdirSync(bDir);
+		const bUI = [];
+		const b = makeCtx(bDir, "session-b", [user("cut", "B pending turn")], bUI);
+		handlers.get("session_switch")({}, b);
+		const aEventCount = aUI.length;
+		calls[1].resolve(reply({ action: "update", project_memory: "# A memory\n- saved after compaction", summary: "updated A" }));
+		await flushBackground();
+		assert.match(readMemoryFile(getProjectMemoryPath(projDir, agentDir)), /saved after compaction/);
+		assert.equal(readMemoryFile(getProjectMemoryPath(bDir, agentDir)), "");
+		assert.equal(aUI.length, aEventCount, "old epoch emits no more status or notifications");
+		assert.deepEqual(bUI, [], "old epoch cannot update the new project UI");
+
+		const switching = handlers.get("session_before_switch")({}, b);
+		assert.equal(calls.length, 3, "switch fallback can extract a pending turn below the normal threshold");
+		assert.match(calls[2].prompt, /B pending turn/);
+		assert.doesNotMatch(calls[2].prompt, /A historical turn|A turn after snapshot/);
+		calls[2].resolve(noop);
+		await switching;
+
+		handlers.get("session_switch")({}, a);
+		const shuttingDown = handlers.get("session_shutdown")({});
+		assert.equal(calls.length, 4, "shutdown fallback uses the current session context");
+		assert.match(calls[3].prompt, /A turn after snapshot/);
+		assert.doesNotMatch(calls[3].prompt, /A historical turn|A recent turn|B pending turn/);
+		calls[3].resolve(noop);
+		await shuttingDown;
+
+		const cEntries = [user("c1", "C background turn"), user("c2", "C another turn")];
+		const c = makeCtx(bDir, "session-c", cEntries, []);
+		handlers.get("session_start")({}, c);
+		handlers.get("agent_settled")({ aborted: false }, c);
+		assert.equal(calls.length, 5);
+		cEntries.push(user("c3", "C final turn after snapshot"));
+		let shutdownFinished = false;
+		const pendingShutdown = handlers.get("session_shutdown")({ reason: "quit" }).then(() => { shutdownFinished = true; });
+		await flushBackground();
+		assert.equal(shutdownFinished, false, "quit waits for the background result within its time budget");
+		assert.equal(calls.length, 5, "quit does not start a duplicate extraction");
+		calls[4].resolve(noop);
+		await flushBackground();
+		assert.equal(calls.length, 6, "quit extracts turns arriving after the background snapshot");
+		assert.match(calls[5].prompt, /C final turn after snapshot/);
+		assert.doesNotMatch(calls[5].prompt, /C background turn|C another turn/);
+		calls[5].resolve(reply({ action: "update", project_memory: "# C memory\n- saved before quit", summary: "updated C" }));
+		await pendingShutdown;
+		assert.match(readMemoryFile(getProjectMemoryPath(bDir, agentDir)), /saved before quit/);
 	} finally {
 		if (prevDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = prevDir;
@@ -473,14 +589,32 @@ if [[ -f "$PI_LOADER" ]]; then
   node --input-type=module - "$ROOT" <<'JS' || fail 'Pi 原生 jiti 扩展加载校验（dual-memory）'
 import assert from "node:assert/strict";
 import { loadExtensions } from "/usr/lib/node_modules/pi/packages/coding-agent/dist/core/extensions/loader.js";
+import { SessionManager } from "/usr/lib/node_modules/pi/packages/coding-agent/dist/core/session-manager.js";
+import { pathToFileURL } from "node:url";
 
 const root = process.argv[2];
+const { readIncrementalTranscript } = await import(pathToFileURL(`${root}/pi/extensions/dual-memory/transcript.ts`).href);
 const res = await loadExtensions([`${root}/pi/extensions/dual-memory/index.ts`], root);
 assert.equal(res.errors.length, 0, `Extension load errors: ${JSON.stringify(res.errors)}`);
 assert.equal(res.extensions.length, 1);
 assert.ok(res.extensions[0].tools.has("memory_read"));
 assert.ok(res.extensions[0].tools.has("memory_save"));
 assert.ok(res.extensions[0].commands.has("memory"));
+
+// Pi's projection discards these turns, while the same raw branch preserves them and their IDs.
+const session = SessionManager.inMemory(root);
+const appendUser = (content) => session.appendMessage({ role: "user", content, timestamp: 1 });
+const alreadyExtracted = appendUser("Already extracted");
+appendUser("Pending before first compaction");
+const kept = appendUser("Kept then compacted");
+session.appendCompaction("First summary", kept, 1000);
+session.appendCompaction("Second summary", undefined, 1000);
+assert.equal(session.buildSessionContext().messages.some((message) => message.role === "user"), false);
+const pending = readIncrementalTranscript(session, `id:${alreadyExtracted}`);
+assert.deepEqual(pending.userMessages, ["Pending before first compaction", "Kept then compacted"]);
+assert.deepEqual(pending.assistantSummaries, []);
+appendUser("After compaction");
+assert.deepEqual(readIncrementalTranscript(session, pending.latestWatermark).userMessages, ["After compaction"]);
 JS
   pass 'Pi 原生 jiti 扩展加载零错误（dual-memory）'
 else

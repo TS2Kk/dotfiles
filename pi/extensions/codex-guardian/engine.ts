@@ -146,6 +146,11 @@ export class GuardianEngine {
 		this.config = next;
 	}
 
+	getPolicyError(): string | undefined {
+		const { policy } = this.config;
+		return policy?.kind === "fault" ? policy.reason : undefined;
+	}
+
 	getMode(): ReviewerMode {
 		return this.config.reviewer;
 	}
@@ -199,12 +204,36 @@ export class GuardianEngine {
 	}
 
 	resolveReviewModel(ctx: Pick<ExtensionContext, "model" | "modelRegistry">): Model<any> | undefined {
+		return this.resolveReviewModelSelection(ctx).model;
+	}
+
+	resolveReviewModelSelection(ctx: Pick<ExtensionContext, "model" | "modelRegistry">): {
+		configured?: string;
+		model?: Model<any>;
+		fallback: boolean;
+	} {
 		const { provider, model } = this.config;
-		if (provider && model && ctx.modelRegistry) {
-			const configured = ctx.modelRegistry.find(provider, model);
-			if (configured) return configured;
-		}
-		return ctx.model;
+		if (!provider || !model) return { model: ctx.model, fallback: false };
+		const configuredModel = ctx.modelRegistry?.find(provider, model);
+		return {
+			configured: `${provider}/${model}`,
+			model: configuredModel ?? ctx.model,
+			fallback: !configuredModel,
+		};
+	}
+
+	private policyFaultDecision(durationMs: number): GuardianDecision | undefined {
+		const rationale = this.getPolicyError();
+		if (!rationale) return undefined;
+		return {
+			outcome: "deny",
+			source: "fail-closed",
+			riskLevel: "high",
+			riskScore: 80,
+			userAuthorization: "none",
+			rationale,
+			durationMs,
+		};
 	}
 
 	private recordAudit(request: GuardianRequest, decision: GuardianDecision): void {
@@ -269,9 +298,17 @@ export class GuardianEngine {
 		const elapsed = () => Math.max(0, this.now() - startedAt);
 
 		const finish = (decision: GuardianDecision): GuardianDecision => {
-			this.recordAudit(request, decision);
-			return decision;
+			// A reload may have detected a fault while a review was awaiting the model.
+			const result = this.policyFaultDecision(decision.durationMs) ?? decision;
+			this.recordAudit(request, result);
+			return result;
 		};
+
+		const policyFault = this.policyFaultDecision(elapsed());
+		if (policyFault) {
+			this.recordAudit(request, policyFault);
+			return policyFault;
+		}
 
 		// 1) Static Codex-style execpolicy prefix rules (evaluated BEFORE LLM and BEFORE user mode).
 		const scope: ExecPolicyScope =

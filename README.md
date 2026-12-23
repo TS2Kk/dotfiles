@@ -179,6 +179,19 @@ greetd 的两个文件（`/etc/greetd/config.toml`、`/etc/pam.d/greetd`）装�
 可用 `MYCONFIG_STATE_DIR` 覆盖整个目录。失败不记 marker，并停止后续迁移。
 配置退役后需要清理旧路径、或有一次性状态修复时写一条迁移，遵守 [迁移约定](migrations/README.md)。
 
+## Pi Agent
+
+只同步 Pi 时运行 `./install.sh --apply --pi`。普通安装只在缺失时初始化 `~/.pi/agent/models.json`。之后 Magpie 管理本机模型目录。`--restore-state` 会重置已有的模型目录和 Pi 运行设置，日常同步用普通 `--apply`。
+
+Magpie 刷新 Pi 模型目录后，用下列命令预览并更新约 60% 的上下文自动压缩阈值。
+
+```shell
+mycfg-pi-compaction
+mycfg-pi-compaction --apply
+```
+
+命令根据本机目录中的 Magpie 对话模型窗口生成 Pi 原生 `compaction.modelOverrides`。`mycfgCompactionGenerated` 记录命令管理的条目。手动修改其中某个模型的 `compaction.modelOverrides` 后，命令会保留该覆盖。直连模型的覆盖可在 `settings.json` 中单独维护。模型目录变化后请重启 Pi，让会话一并更新模型窗口和阈值。新会话快捷键是 `Alt+Shift+N`。普通选模和轮换会记住全局默认模型，轮换范围可用 `/scoped-models` 管理。启用轮换范围时，新会话会在范围内选取默认模型。
+
 ## 测试
 
 运行 `./test/run` 执行 `test/cases/` 下的本地用例；`./test/run --host` 额外检查实机漂移。

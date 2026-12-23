@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type {
@@ -6,6 +6,7 @@ import type {
 	ExecPolicyRule,
 	ExecPolicyScope,
 	GuardianConfig,
+	GuardianPolicyFailure,
 	GuardianProfile,
 	GuardianThinkingLevel,
 	ReviewerMode,
@@ -129,9 +130,9 @@ export function getDefaultGuardianConfig(profile: GuardianProfile = "local"): Gu
 	};
 }
 
-function sanitizeRule(raw: unknown): ExecPolicyRule | null {
-	if (typeof raw !== "object" || raw === null) return null;
-	const obj = raw as Record<string, unknown>;
+function sanitizeRule(raw: unknown, strict = false): ExecPolicyRule | null {
+	if (!isConfigObject(raw)) return null;
+	const obj = raw;
 	if (!Array.isArray(obj.pattern) || obj.pattern.length === 0) return null;
 
 	const pattern: Array<string | string[]> = [];
@@ -164,28 +165,90 @@ function sanitizeRule(raw: unknown): ExecPolicyRule | null {
 		obj.matchAnyArg.every((item) => typeof item === "string" && item.length > 0)
 	) {
 		rule.matchAnyArg = [...obj.matchAnyArg];
+	} else if (strict && "matchAnyArg" in obj) {
+		return null;
 	}
-	if (typeof obj.justification === "string" && obj.justification.trim()) {
-		rule.justification = obj.justification.trim();
+	if (typeof obj.justification === "string") {
+		if (obj.justification.trim()) rule.justification = obj.justification.trim();
+	} else if (strict && "justification" in obj) {
+		return null;
 	}
 	if (typeof obj.scope === "string" && VALID_SCOPES.has(obj.scope as ExecPolicyScope)) {
 		rule.scope = obj.scope as ExecPolicyScope;
+	} else if (strict && "scope" in obj) {
+		return null;
 	}
 	return rule;
 }
 
+function isConfigObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function parseRawConfigObject(filePath: string): Record<string, unknown> | null {
-	if (!existsSync(filePath)) return null;
 	try {
 		const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
-		if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-			return parsed as Record<string, unknown>;
-		}
-		return null;
+		return isConfigObject(parsed) ? parsed : null;
 	} catch {
 		return null;
 	}
 }
+
+function isPolicyConfig(raw: unknown): raw is Record<string, unknown> {
+	if (!isConfigObject(raw) || !Array.isArray(raw.rules)) return false;
+	return (
+		// Discarding a malformed scope or argument matcher could broaden a rule.
+		raw.rules.every((item: unknown) => sanitizeRule(item, true) !== null) &&
+		(!("profile" in raw) || VALID_PROFILES.has(raw.profile as GuardianProfile)) &&
+		(!("reviewer" in raw) || VALID_REVIEWERS.has(raw.reviewer as ReviewerMode)) &&
+		(!("thinkingLevel" in raw) || VALID_THINKING_LEVELS.has(raw.thinkingLevel as GuardianThinkingLevel)) &&
+		(!("maxAutoApproveRisk" in raw) || raw.maxAutoApproveRisk === "low" || raw.maxAutoApproveRisk === "medium") &&
+		(!("minAuthorizationForMedium" in raw) || raw.minAuthorizationForMedium === "medium" || raw.minAuthorizationForMedium === "high") &&
+		(!("strictAutoReview" in raw) || typeof raw.strictAutoReview === "boolean") &&
+		(!("timeoutMs" in raw) || (typeof raw.timeoutMs === "number" && raw.timeoutMs >= 1000 && raw.timeoutMs <= 60000)) &&
+		(!("instructions" in raw) || typeof raw.instructions === "string") &&
+		["provider", "model"].every((key) => {
+			const value = raw[key];
+			return value === undefined || value === null || (typeof value === "string" && value.trim().length > 0);
+		})
+	);
+}
+
+function readManagedPolicy(path: string): Record<string, unknown> | GuardianPolicyFailure {
+	let text: string;
+	try {
+		const stat = statSync(path, { throwIfNoEntry: false });
+		if (!stat) {
+			// A dangling symlink is a broken managed policy, not an absent file.
+			return lstatSync(path, { throwIfNoEntry: false }) ? "unreadable" : "missing";
+		}
+		if (!stat.isFile()) return "unreadable";
+		text = readFileSync(path, "utf8");
+	} catch {
+		return "unreadable";
+	}
+	try {
+		const raw: unknown = JSON.parse(text);
+		return isPolicyConfig(raw) ? raw : "invalid";
+	} catch {
+		return "invalid";
+	}
+}
+
+function hasManagedPolicyMarker(agentDir: string): boolean {
+	try {
+		return lstatSync(join(agentDir, "extensions", ".codex-guardian-managed"), { throwIfNoEntry: false }) !== undefined;
+	} catch {
+		// An unreadable marker cannot establish that this is a legacy installation.
+		return true;
+	}
+}
+
+const POLICY_FAILURE_LABELS: Record<GuardianPolicyFailure, string> = {
+	missing: "缺失",
+	unreadable: "不可读",
+	invalid: "无效",
+};
 
 export function normalizeGuardianConfig(
 	raw: Record<string, unknown> | null,
@@ -285,7 +348,7 @@ function parseRulesArray(raw: unknown): ExecPolicyRule[] {
  *    provides baseline `rules`, `instructions`, and defaults.
  * 2. User runtime state (`codex-guardian.json`, preserved across installs and mutated by `/guardian`):
  *    provides user preference overrides (`reviewer`, `provider`, `model`, `maxAutoApproveRisk`, etc.)
- *    and optional `extraRules`. When no separate policy file exists, falls back to single-file mode.
+ *    and optional `extraRules`. A missing policy only permits standalone mode for a recognized legacy config.
  * 3. Optional project-local `.pi/codex-guardian.json` rules ONLY when `projectTrusted === true`.
  *
  * Security invariant: project-local config can NEVER weaken global `strictAutoReview`,
@@ -296,50 +359,62 @@ export function loadGuardianConfig(options: {
 	agentDir?: string;
 	cwd?: string;
 	projectTrusted?: boolean;
+	managedPolicyExpected?: boolean;
 }): GuardianConfig {
 	const agentDir = options.agentDir ?? resolveAgentDir();
 	const inferredProfile: GuardianProfile = agentDir.endsWith("/telegram") ? "telegram" : "local";
-	const policyRaw = parseRawConfigObject(getGlobalGuardianPolicyPath(agentDir));
+	const policyPath = getGlobalGuardianPolicyPath(agentDir);
+	const managedPolicy = readManagedPolicy(policyPath);
 	const userRaw = parseRawConfigObject(getGlobalGuardianConfigPath(agentDir));
 
-	let base: GuardianConfig;
-	if (policyRaw) {
-		// Merge baseline policy with user runtime overrides while always keeping managed baseline rules/instructions.
-		const merged: Record<string, unknown> = { ...policyRaw };
-		if (userRaw) {
-			for (const key of [
-				"reviewer",
-				"provider",
-				"model",
-				"thinkingLevel",
-				"maxAutoApproveRisk",
-				"minAuthorizationForMedium",
-				"timeoutMs",
-				"strictAutoReview",
-			]) {
-				if (key in userRaw) {
-					merged[key] = userRaw[key];
-				}
-			}
-		}
-		base = normalizeGuardianConfig(merged, inferredProfile);
-		if (userRaw && Array.isArray(userRaw.extraRules)) {
-			base.rules.push(...parseRulesArray(userRaw.extraRules));
-		}
+	let policy: NonNullable<GuardianConfig["policy"]>;
+	let merged: Record<string, unknown>;
+	if (typeof managedPolicy !== "string") {
+		policy = { kind: "managed" };
+		merged = { ...managedPolicy };
+	} else if (
+		managedPolicy === "missing" && !options.managedPolicyExpected && !hasManagedPolicyMarker(agentDir) &&
+		isPolicyConfig(userRaw) && "profile" in userRaw && typeof userRaw.instructions === "string" && userRaw.instructions.trim()
+	) {
+		// Historical all-in-one files defined a profile, instructions, and the rules together.
+		policy = { kind: "legacy" };
+		merged = { ...userRaw };
 	} else {
-		base = normalizeGuardianConfig(userRaw, inferredProfile);
-		if (userRaw && Array.isArray(userRaw.extraRules)) {
-			base.rules.push(...parseRulesArray(userRaw.extraRules));
+		policy = {
+			kind: "fault",
+			failure: managedPolicy,
+			reason: `Guardian 托管基线${POLICY_FAILURE_LABELS[managedPolicy]}（${policyPath}），越界审查按 fail-closed 策略拒绝。`,
+		};
+		merged = {};
+	}
+
+	if (userRaw && policy.kind !== "legacy") {
+		for (const key of [
+			"reviewer",
+			"provider",
+			"model",
+			"thinkingLevel",
+			"maxAutoApproveRisk",
+			"minAuthorizationForMedium",
+			"timeoutMs",
+			"strictAutoReview",
+		]) {
+			if (key in userRaw) merged[key] = userRaw[key];
 		}
 	}
+	const base = normalizeGuardianConfig(merged, inferredProfile);
+	base.policy = policy;
+	base.rules.push(...parseRulesArray(userRaw?.extraRules));
 
 	if (options.cwd && options.projectTrusted === true) {
 		const projectRaw = parseRawConfigObject(getProjectGuardianConfigPath(options.cwd));
-		if (projectRaw && Array.isArray(projectRaw.rules)) {
-			base.rules.push(...parseRulesArray(projectRaw.rules));
-		}
+		base.rules.push(...parseRulesArray(projectRaw?.rules));
 	}
 
+	if (policy.kind === "fault") {
+		// Consumers can inspect rules before calling review, so expose restrictions only.
+		base.rules = base.rules.filter(({ decision }) => decision === "deny" || decision === "prompt");
+	}
 	return base;
 }
 

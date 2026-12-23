@@ -6,7 +6,7 @@ require_command node
 
 node --input-type=module - "$ROOT" <<'JS' || fail 'Codex Guardian 单元测试与防注入/策略校验'
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -48,6 +48,7 @@ const { buildBwrapArgs, buildInteractiveStartArgv, buildSanitizedEnv, collectWor
 
 // 1) Load real repo configs (local + telegram two-layer policy + state) and verify normalization
 const localCfg = loadGuardianConfig({ agentDir: join(root, "pi") });
+assert.equal(localCfg.policy.kind, "managed");
 assert.equal(localCfg.reviewer, "auto");
 assert.equal(localCfg.profile, "local");
 assert.equal(localCfg.provider, "magpie");
@@ -74,6 +75,7 @@ assert.equal(pushEval?.decision, "prompt", "git push still requires Guardian rev
 assert.ok(pushEval?.reason.includes("standalone single-command") && pushEval?.reason.includes("unsandboxed"), "git push prompt rule reason carries scoped unsandboxed hint");
 
 const tgCfg = loadGuardianConfig({ agentDir: join(root, "pi-telegram") });
+assert.equal(tgCfg.policy.kind, "managed");
 assert.equal(tgCfg.reviewer, "auto");
 assert.equal(tgCfg.profile, "telegram");
 assert.equal(tgCfg.thinkingLevel, "low");
@@ -585,6 +587,39 @@ try {
 	assert.equal("rules" in savedJson, false, "state file does not freeze baseline rules when policy file exists");
 	const reloadedWithThinking = loadGuardianConfig({ agentDir: globalDir });
 	assert.equal(reloadedWithThinking.thinkingLevel, "medium", "user thinkingLevel override loaded over policy");
+
+	const policyPath = join(globalDir, "codex-guardian.policy.json");
+	rmSync(policyPath);
+	const missing = loadGuardianConfig({ agentDir: globalDir, cwd: projDir, projectTrusted: true });
+	assert.equal(missing.policy.failure, "missing", "runtime preferences alone do not define a legacy policy");
+	assert.equal(missing.reviewer, "auto");
+	assert.equal(missing.rules.length, 0, "user and trusted project allows are unavailable during a policy fault");
+
+	writeFileSync(savedPath, JSON.stringify({
+		profile: "local",
+		instructions: "Legacy local work policy.",
+		strictAutoReview: false,
+		rules: [{ pattern: ["printf"], decision: "allow" }],
+	}));
+	const legacy = loadGuardianConfig({ agentDir: globalDir });
+	assert.equal(legacy.policy.kind, "legacy");
+	assert.equal(legacy.instructions, "Legacy local work policy.");
+	assert.equal(evaluateExecPolicy("printf hello", legacy.rules, "sandbox")?.decision, "allow");
+	saveGlobalGuardianPatch({ reviewer: "user" }, globalDir);
+	assert.equal(loadGuardianConfig({ agentDir: globalDir }).policy.kind, "legacy", "mode changes preserve a legacy policy");
+
+	for (const invalid of ["{", "[]", "{}", JSON.stringify({ strictAutoReview: "on", rules: [] }),
+		JSON.stringify({ rules: [{ pattern: ["printf"], decision: "allow", scope: "typo" }] }),
+		JSON.stringify({ rules: [{ pattern: ["printf"], decision: "allow", matchAnyArg: false }] })]) {
+		writeFileSync(policyPath, invalid);
+		assert.equal(loadGuardianConfig({ agentDir: globalDir }).policy.failure, "invalid");
+	}
+	rmSync(policyPath);
+	mkdirSync(policyPath);
+	assert.equal(loadGuardianConfig({ agentDir: globalDir }).policy.failure, "unreadable");
+	rmSync(policyPath, { recursive: true });
+	symlinkSync(join(globalDir, "missing-policy-target"), policyPath);
+	assert.equal(loadGuardianConfig({ agentDir: globalDir }).policy.failure, "unreadable");
 } finally {
 	rmSync(tmpDir, { recursive: true, force: true });
 }
@@ -769,6 +804,10 @@ try {
 const PERM_KEY = Symbol.for("@gotgenes/pi-permission-system:session-services");
 const registeredAuths = new Map();
 const prevPermMap = globalThis[PERM_KEY];
+const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+const wireAgentDir = mkdtempSync(join(tmpdir(), "codex-guardian-wire-"));
+const wirePolicyPath = join(wireAgentDir, "codex-guardian.policy.json");
+const wireStatePath = join(wireAgentDir, "codex-guardian.json");
 const permMap = new Map([
 	[
 		"sess-wire",
@@ -791,6 +830,9 @@ const permMap = new Map([
 ]);
 globalThis[PERM_KEY] = permMap;
 try {
+	process.env.PI_CODING_AGENT_DIR = wireAgentDir;
+	const wirePolicyText = readFileSync(join(root, "pi", "codex-guardian.policy.json"), "utf8");
+	writeFileSync(wirePolicyPath, wirePolicyText);
 	const handlers = new Map();
 	const eventHandlers = new Map();
 	const commands = new Map();
@@ -802,18 +844,35 @@ try {
 	guardianExtMod.default(fakePi);
 	assert.ok(commands.has("guardian"), "/guardian command registered");
 
+	const notices = [];
+	let completedReviews = 0;
+	let userPrompts = 0;
 	const wireCtx = {
 		cwd: root,
 		mode: "rpc",
-		hasUI: false,
+		hasUI: true,
 		model: fakeModel,
-		modelRegistry: fakeCtx.modelRegistry,
+		modelRegistry: {
+			...fakeCtx.modelRegistry,
+			complete: async () => {
+				completedReviews += 1;
+				throw new Error("Mock provider error");
+			},
+		},
 		sessionManager: { getSessionId: () => "sess-wire", getBranch: () => entries },
 		isProjectTrusted: () => false,
-		ui: { setStatus() {}, notify() {}, select: async () => undefined },
+		ui: {
+			setStatus() {},
+			notify: (text, level) => notices.push({ text, level }),
+			select: async (_title, choices) => {
+				userPrompts += 1;
+				return choices[1];
+			},
+		},
 	};
 	handlers.get("session_start")({}, wireCtx);
-	assert.ok(getGuardianService("sess-wire"), "GuardianService published for exact sessionId");
+	const service = getGuardianService("sess-wire");
+	assert.ok(service, "GuardianService published for exact sessionId");
 	assert.equal(getGuardianService("other-sess"), undefined, "no cross-session fallback");
 	assert.equal(getGuardianService(undefined), undefined, "no undefined-session fallback");
 	assert.ok(registeredAuths.has("sess-wire:codex-guardian"), "codex-guardian registered on active session");
@@ -860,18 +919,101 @@ try {
 	);
 	assert.equal(blockedExternalFailClosed?.block, true, "external write invokes Guardian and fails closed on mock complete error");
 	assert.ok(blockedExternalFailClosed.reason.includes("[codex-guardian]"));
+	assert.equal(completedReviews, 1, "healthy policy invokes the mock review model");
+
+	const guardianCommand = commands.get("guardian").handler;
+	const configuredSpec = `${service.getConfig().provider}/${service.getConfig().model}`;
+	const sessionSpec = `${fakeModel.provider}/${fakeModel.id}`;
+	await guardianCommand("status", wireCtx);
+	assert.ok(notices.at(-1).text.includes(`配置模型: ${configuredSpec} · 实际模型: ${sessionSpec} · 回退: 会话模型`));
+	await guardianCommand("status", { ...wireCtx, model: undefined });
+	assert.ok(notices.at(-1).text.includes("实际模型: 未选定 · 回退: 会话模型不可用"));
+	await guardianCommand("model chat", wireCtx);
+	await guardianCommand("status", wireCtx);
+	assert.ok(notices.at(-1).text.includes(`配置模型: 跟随主会话 · 实际模型: ${sessionSpec} · 回退: 无`));
+
+	service.setMode("user");
+	assert.equal(service.getMode(), "user");
+	const externalEdit = {
+		type: "tool_call", toolCallId: "tc-approval", toolName: "edit", input: { path: "/etc/hosts" },
+	};
+	assert.equal(await toolCallFn(externalEdit, wireCtx), undefined);
+	assert.equal(await toolCallFn(externalEdit, wireCtx), undefined);
+	assert.equal(userPrompts, 1, "healthy manual mode remembers an explicitly approved directory");
+
+	// A previously observed managed installation can still have a stale single-file state.
+	writeFileSync(wireStatePath, JSON.stringify({
+		profile: "local", instructions: "Stale state policy.", reviewer: "user", strictAutoReview: false,
+		rules: [{ pattern: ["printf"], decision: "allow" }],
+		extraRules: [{ pattern: ["printf"], decision: "allow-net" }, { pattern: ["cat"], decision: "deny" }],
+	}));
+	rmSync(wirePolicyPath);
+	await guardianCommand("reload", wireCtx);
+	assert.equal(notices.at(-1).level, "error");
+	assert.ok(notices.at(-1).text.includes("托管基线缺失"));
+	assert.equal(service.getConfig().policy.failure, "missing");
+	assert.equal(service.getConfig().strictAutoReview, false, "runtime preferences survive a policy fault");
+	assert.equal(shouldPreflightAllowNet("printf hello", service.getConfig()), false);
+	assert.equal(evaluateExecPolicy("cat notes", service.getConfig().rules, "permission")?.decision, "deny");
+	const blockedCachedWrite = await toolCallFn(externalEdit, wireCtx);
+	assert.equal(blockedCachedWrite?.block, true);
+	assert.ok(blockedCachedWrite.reason.includes("托管基线缺失"));
+	assert.equal(userPrompts, 1, "fault closes the external write gate without a prompt");
+
+	await guardianCommand("auto", wireCtx);
+	assert.equal(service.getMode(), "auto");
+	assert.equal(JSON.parse(readFileSync(wireStatePath, "utf8")).reviewer, "auto");
+	const benignRequest = { ...sampleReq, command: "printf hello", value: "printf hello" };
+	const failedReview = await service.review(benignRequest, wireCtx);
+	assert.equal(failedReview.outcome, "deny");
+	assert.equal(failedReview.source, "fail-closed");
+	assert.equal(completedReviews, 1, "policy fault never contacts the review model");
+	const failedAuthorization = await authFn(
+		{ requestId: "req-baseline-fault", source: "tool_call", agentName: null, toolName: "bash", command: "printf hello" },
+		{},
+		{ review() {}, debug() {} },
+	);
+	assert.equal(failedAuthorization.kind, "deny");
+	assert.ok(failedAuthorization.reason.includes("托管基线缺失"));
+	await guardianCommand("status", wireCtx);
+	assert.ok(notices.at(-1).text.includes("基线故障，审查已阻断"));
+
+	const markerSource = "pi/codex-guardian.managed";
+	const manifestTargets = readFileSync(join(root, "MANIFEST.tsv"), "utf8").split("\n")
+		.map((line) => line.split("\t")).filter(([src]) => src === markerSource).map(([, dst]) => dst);
+	assert.deepEqual(manifestTargets, [
+		"~/.pi/agent/extensions/.codex-guardian-managed",
+		"~/.pi/telegram/extensions/.codex-guardian-managed",
+	]);
+	mkdirSync(join(wireAgentDir, "extensions"));
+	writeFileSync(join(wireAgentDir, "extensions", ".codex-guardian-managed"), readFileSync(join(root, markerSource)));
+	handlers.get("session_shutdown")();
+	guardianExtMod.default(fakePi);
+	handlers.get("session_start")({}, wireCtx);
+	const restartedService = getGuardianService("sess-wire");
+	assert.equal(restartedService.getConfig().policy.kind, "fault", "installed marker survives a fresh runtime");
+	assert.equal((await restartedService.review(benignRequest, wireCtx)).outcome, "deny");
+	assert.equal(completedReviews, 1, "restarting does not fall back to stale single-file policy");
+
+	writeFileSync(wirePolicyPath, JSON.stringify({ rules: [{ pattern: ["printf"], decision: "allow" }] }));
+	await commands.get("guardian").handler("reload", wireCtx);
+	assert.equal(restartedService.getConfig().policy.kind, "managed");
+	assert.equal(restartedService.getMode(), "auto");
+	assert.equal((await restartedService.review(benignRequest, wireCtx)).outcome, "allow-net", "restoring policy resumes static approval");
 
 	handlers.get("session_shutdown")();
 	assert.equal(registeredAuths.has("sess-wire:codex-guardian"), false);
 } finally {
 	if (prevPermMap === undefined) delete globalThis[PERM_KEY];
 	else globalThis[PERM_KEY] = prevPermMap;
+	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+	rmSync(wireAgentDir, { recursive: true, force: true });
 }
 
 // 8b) External-write gate (`write` / `edit` boundary + symlink escape + protected paths + carve-outs)
 const extWriteTmp = mkdtempSync(join(tmpdir(), "codex-guardian-extwrite-"));
 try {
-	const { symlinkSync } = await import("node:fs");
 	const fakeHome = join(extWriteTmp, "home");
 	const fakeCwd = join(fakeHome, "work");
 	const outsideDir = join(fakeHome, "outside");
@@ -1118,6 +1260,7 @@ import assert from "node:assert/strict";
 import { loadExtensions } from "/usr/lib/node_modules/pi/packages/coding-agent/dist/core/extensions/loader.js";
 
 const root = process.argv[2];
+process.env.PI_CODING_AGENT_DIR = `${root}/pi`;
 const res = await loadExtensions(
 	[
 		`${root}/pi/extensions/codex-guardian/index.ts`,

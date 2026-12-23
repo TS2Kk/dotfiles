@@ -56,6 +56,7 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 	const agentDir = resolveAgentDir();
 	let activeCtx: ExtensionContext | undefined;
 	let sessionEpoch = 0;
+	let backgroundConsolidation: Promise<ConsolidationResult> | undefined;
 
 	const consolidator = new MemoryConsolidator(loadMemoryConfig(agentDir), {
 		agentDir,
@@ -95,14 +96,9 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 		const cwd = ctx.cwd || process.cwd();
 		const epoch = sessionEpoch;
 		setTransientStatus(ctx, "整理记忆中…");
-		void consolidator
-			.consolidate({
-				mode,
-				scopes,
-				trigger,
-				cwd,
-				ctx,
-			})
+		const task = consolidator.consolidate({ mode, scopes, trigger, cwd, ctx });
+		backgroundConsolidation = task;
+		void task
 			.then((res) => {
 				if (epoch !== sessionEpoch) return;
 				const uiCtx = activeCtx ?? ctx;
@@ -112,6 +108,9 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 			.catch(() => {
 				if (epoch !== sessionEpoch) return;
 				setTransientStatus(activeCtx ?? ctx, undefined);
+			})
+			.finally(() => {
+				if (backgroundConsolidation === task) backgroundConsolidation = undefined;
 			});
 	};
 
@@ -148,36 +147,13 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 		return { systemPrompt: basePrompt ? `${basePrompt}\n\n${block}` : block };
 	});
 
+	// Pi keeps pre-compaction entries in getBranch(), so this trigger can still read them by watermark.
 	pi.on("agent_settled", (event, ctx) => {
 		activeCtx = ctx;
 		if (event?.aborted) return;
 		if (!isProjectTrusted(ctx)) return;
 		if (!consolidator.shouldTriggerIdleExtract(ctx.sessionManager)) return;
 		scheduleBackgroundConsolidation(ctx, "extract", ["global", "project"], "agent_settled");
-	});
-
-	pi.on("session_before_compact", async (event, ctx) => {
-		activeCtx = ctx;
-		const cfg = consolidator.getConfig();
-		if (!cfg.autoExtract || !isProjectTrusted(ctx)) return;
-		if (!consolidator.hasPendingTranscript(ctx.sessionManager)) return;
-		try {
-			setTransientStatus(ctx, "压缩前提取记忆…");
-			const res = await consolidator.consolidate({
-				mode: "extract",
-				scopes: ["global", "project"],
-				trigger: "before_compact",
-				cwd: ctx.cwd || process.cwd(),
-				timeoutMs: Math.min(cfg.timeoutMs, 10_000),
-				ctx,
-				signal: event?.signal,
-			});
-			notifyConsolidation(ctx, res);
-		} catch {
-			// Never block compaction on memory extraction failure.
-		} finally {
-			setTransientStatus(ctx, undefined);
-		}
 	});
 
 	pi.on("session_before_switch", async (_event, ctx) => {
@@ -207,19 +183,32 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 		setTransientStatus(ctx, undefined);
 		if (!ctx) return;
 		const cfg = consolidator.getConfig();
-		if (cfg.autoExtract && isProjectTrusted(ctx) && consolidator.hasPendingTranscript(ctx.sessionManager)) {
-			try {
-				await consolidator.consolidate({
-					mode: "extract",
-					scopes: ["global", "project"],
-					trigger: "shutdown",
-					cwd: ctx.cwd || process.cwd(),
-					timeoutMs: Math.min(cfg.timeoutMs, 5_000),
-					ctx,
-				});
-			} catch {
-				// Never block shutdown.
+		if (!cfg.autoExtract || !isProjectTrusted(ctx)) return;
+		const budgetMs = Math.min(cfg.timeoutMs, 5_000);
+		const deadline = performance.now() + budgetMs;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			if (backgroundConsolidation) {
+				await Promise.race([
+					backgroundConsolidation.catch(() => {}),
+					new Promise<void>((resolve) => { timer = setTimeout(resolve, budgetMs); }),
+				]);
 			}
+			const timeoutMs = Math.floor(deadline - performance.now());
+			if (timeoutMs <= 0 || consolidator.isRunning() || !consolidator.hasPendingTranscript(ctx.sessionManager)) return;
+			await consolidator.consolidate({
+				mode: "extract",
+				scopes: ["global", "project"],
+				trigger: "shutdown",
+				cwd: ctx.cwd || process.cwd(),
+				timeoutMs,
+				signal: AbortSignal.timeout(timeoutMs),
+				ctx,
+			});
+		} catch {
+			// Preserve normal shutdown if memory extraction fails.
+		} finally {
+			clearTimeout(timer);
 		}
 	});
 

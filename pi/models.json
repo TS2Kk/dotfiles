@@ -376,6 +376,62 @@
             "supportsOpenAIGrammarTools": true,
             "supportsStrictMode": true
           },
+          "contextWindow": 500000,
+          "cost": {
+            "cacheRead": 0.1,
+            "cacheWrite": 2.5,
+            "input": 2,
+            "output": 10
+          },
+          "id": "codex/gpt-6.2-sol",
+          "input": ["text", "image"],
+          "maxTokens": 128000,
+          "name": "GPT-6.2 Sol · ChatGPT",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "high": "high",
+            "low": "low",
+            "max": "max",
+            "medium": "medium",
+            "minimal": null,
+            "off": null,
+            "xhigh": "xhigh"
+          }
+        },
+        {
+          "api": "openai-responses",
+          "compat": {
+            "supportsOpenAIGrammarTools": true,
+            "supportsStrictMode": true
+          },
+          "contextWindow": 272000,
+          "cost": {
+            "cacheRead": 0.4,
+            "cacheWrite": 10,
+            "input": 8,
+            "output": 40
+          },
+          "id": "codex/gpt-6.3-astra",
+          "input": ["text", "image"],
+          "maxTokens": 128000,
+          "name": "GPT-6.3 Astra · ChatGPT",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "high": "high",
+            "low": "low",
+            "max": "max",
+            "medium": "medium",
+            "minimal": null,
+            "off": null,
+            "xhigh": "xhigh"
+          }
+        },
+        {
+          "api": "openai-responses",
+          "compat": {
+            "supportsOpenAIGrammarTools": true,
+            "supportsStrictMode": true
+          },
           "contextWindow": 272000,
           "cost": {
             "cacheRead": 0.02,

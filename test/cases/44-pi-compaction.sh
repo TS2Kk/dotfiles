@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../lib/base-test.sh"
+
+require_command python3
+python3 - "$ROOT" <<'PY' || fail 'Pi 压缩覆盖同步'
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+cli = root / "local/bin/mycfg-pi-compaction"
+
+with tempfile.TemporaryDirectory() as tmp:
+    agent = Path(tmp)
+    settings = agent / "settings.json"
+    catalog = agent / "models.json"
+    initial = {
+        "defaultModel": "custom",
+        "enabledModels": ["example/example"],
+        "compaction": {"enabled": False, "reserveTokens": 32768, "modelOverrides": {
+            "magpie/tuned": {"reserveTokens": 20},
+            "openai-codex/gpt-6.2-sol": {"reserveTokens": 200000},
+        }},
+    }
+    target = agent / "settings-target.json"
+    target.write_text(json.dumps(initial))
+    target.chmod(0o640)
+    settings.symlink_to(target.name)
+
+    def load():
+        return json.loads(settings.read_text())
+
+    def model(name, window, **fields):
+        return {"id": name, "contextWindow": window, **fields}
+
+    def models(*items):
+        catalog.write_text(json.dumps({"providers": {"magpie": {"models": items}}}))
+
+    def sync(*args, ok=True):
+        result = subprocess.run([str(cli), "--agent-dir", str(agent), *args], capture_output=True, text=True)
+        assert (result.returncode == 0) == ok, (result.stdout, result.stderr)
+        return result
+
+    models(model("tuned", 500000), model("sol", 500000), model("small", 32768),
+           model("unknown", None), model("image", 1000000, type="image"))
+    source = catalog.read_bytes()
+    preview = sync()
+    assert "300,000" in preview.stdout and "magpie/unknown" in preview.stderr
+    assert load() == initial
+    sync("--apply")
+    after = load()
+    assert settings.is_symlink() and target.stat().st_mode & 0o777 == 0o640
+    assert catalog.read_bytes() == source
+    assert after["defaultModel"] == "custom" and after["enabledModels"] == ["example/example"]
+    assert after["compaction"]["enabled"] is False and after["compaction"]["reserveTokens"] == 32768
+    overrides = after["compaction"]["modelOverrides"]
+    assert overrides["magpie/sol"] == {"reserveTokens": 200000, "keepRecentTokens": 50000}
+    assert overrides["magpie/small"] == {"reserveTokens": 13107, "keepRecentTokens": 9830}
+    assert overrides["magpie/tuned"] == {"reserveTokens": 20}
+    assert overrides["openai-codex/gpt-6.2-sol"] == {"reserveTokens": 200000}
+    assert "magpie/unknown" not in overrides and "magpie/image" not in overrides
+    assert "已是最新" in sync("--apply").stdout
+
+    overrides["magpie/small"]["keepRecentTokens"] = 333
+    target.write_text(json.dumps(after))
+    models(model("sol", 272000), model("renamed", 1048576))
+    sync("--apply")
+    updated = load()
+    assert updated["compaction"]["modelOverrides"]["magpie/sol"] == {
+        "reserveTokens": 108800, "keepRecentTokens": 40000,
+    }
+    assert updated["mycfgCompactionGenerated"]["magpie/renamed"]["reserveTokens"] == 419430
+    assert "magpie/small" not in updated["mycfgCompactionGenerated"]
+    assert updated["compaction"]["modelOverrides"]["magpie/small"]["keepRecentTokens"] == 333
+
+    models(model("only", 272000))
+    (agent / "settings.json.lock").mkdir()
+    sync("--apply", ok=False)
+    assert load() == updated
+    (agent / "settings.json.lock").rmdir()
+    sync("--apply")
+    assert "magpie/sol" not in load()["compaction"]["modelOverrides"]
+    assert "magpie/small" in load()["compaction"]["modelOverrides"]
+    before_invalid = load()
+    models(model("only", None))
+    sync("--apply", ok=False)
+    assert load() == before_invalid
+    assert not (agent / "settings.json.lock").exists()
+
+seed = json.loads((root / "pi/settings.json").read_text())
+for model, reserve in [("magpie/codex/gpt-6.2-sol", 200000), ("openai-codex/gpt-6.2-sol", 200000),
+                       ("magpie/codex/gpt-6.3-astra", 108800)]:
+    assert seed["compaction"]["modelOverrides"][model]["reserveTokens"] == reserve
+PY
+pass 'Pi 压缩同步预览、原子合并、重新计算、模型退役及手动覆盖'
+
+if [[ -f /usr/lib/node_modules/pi/packages/coding-agent/dist/core/extensions/loader.js ]]; then
+  node --input-type=module - "$ROOT" <<'JS' || fail 'Pi 原生选模扩展只写全局默认值'
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadExtensions } from '/usr/lib/node_modules/pi/packages/coding-agent/dist/core/extensions/loader.js';
+
+const root = process.argv[2];
+const tmp = mkdtempSync(join(tmpdir(), 'mycfg-remember-model.'));
+try {
+  const agent = join(tmp, 'agent');
+  const project = join(tmp, 'project');
+  process.env.PI_CODING_AGENT_DIR = agent;
+  mkdirSync(agent);
+  mkdirSync(join(project, '.pi'), { recursive: true });
+  const settingsPath = join(agent, 'settings.json');
+  const projectPath = join(project, '.pi', 'settings.json');
+  const global = { defaultProvider: 'global', defaultModel: 'global', enabledModels: ['global/a'] };
+  const local = { defaultProvider: 'select', defaultModel: 'pick', enabledModels: ['project/b'] };
+  writeFileSync(settingsPath, JSON.stringify(global));
+  writeFileSync(projectPath, JSON.stringify(local));
+  const result = await loadExtensions([join(root, 'pi/extensions/remember-model.ts')], project);
+  assert.deepEqual(result.errors, []);
+  const [handler] = result.extensions[0].handlers.get('model_select');
+  const select = (source, provider, id) => handler({ source, model: { provider, id } }, { mode: 'tui', cwd: project });
+  const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
+  await select('restore', 'restore', 'ignore');
+  assert.deepEqual(read(settingsPath), global);
+  await select('set', 'select', 'pick');
+  assert.deepEqual(read(settingsPath), { ...global, defaultProvider: 'select', defaultModel: 'pick' });
+  await select('cycle', 'cycle', 'next');
+  assert.deepEqual(read(settingsPath), { ...global, defaultProvider: 'cycle', defaultModel: 'next' });
+  assert.deepEqual(read(projectPath), local);
+} finally {
+  rmSync(tmp, { recursive: true, force: true });
+}
+JS
+  pass 'Pi 原生选模扩展只写全局默认值'
+else
+  skip 'Pi 原生选模扩展只写全局默认值' '未安装系统 Pi 包'
+fi

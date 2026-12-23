@@ -5,7 +5,6 @@ export type MemoryThinkingLevel = PanelThinkingLevel;
 
 export type ConsolidationTrigger =
 	| "agent_settled"
-	| "before_compact"
 	| "before_switch"
 	| "shutdown"
 	| "soft_limit"

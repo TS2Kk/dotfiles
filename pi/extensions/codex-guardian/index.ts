@@ -127,9 +127,24 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 	let activeCtx: ExtensionContext | undefined;
 	let activeSessionId: string | undefined;
 	let disposeAuthorizer: (() => void) | undefined;
+	let managedPolicyExpected = false;
 	const sessionAllowedExternalWriteDirs = new Set<string>();
 
-	const engine = new GuardianEngine(loadGuardianConfig({ agentDir }), {
+	const loadConfig = (ctx?: ExtensionContext) => {
+		const config = loadGuardianConfig({
+			agentDir,
+			cwd: ctx?.cwd,
+			projectTrusted: ctx?.isProjectTrusted?.() === true,
+			managedPolicyExpected,
+		});
+		const { policy } = config;
+		if (policy?.kind === "managed" || (policy?.kind === "fault" && policy.failure !== "missing")) {
+			managedPolicyExpected = true;
+		}
+		return config;
+	};
+
+	const engine = new GuardianEngine(loadConfig(), {
 		agentDir,
 		onUsage: ({ provider, model, usage }) => {
 			if (typeof pi.appendUsage === "function") {
@@ -145,16 +160,14 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 		);
 	}
 
-	const isProjectTrusted = (ctx: ExtensionContext | undefined): boolean =>
-		typeof ctx?.isProjectTrusted === "function" ? ctx.isProjectTrusted() : false;
-
-	const reloadConfig = (ctx: ExtensionContext | undefined): void => {
-		const next = loadGuardianConfig({
-			agentDir,
-			cwd: ctx?.cwd,
-			projectTrusted: isProjectTrusted(ctx),
-		});
-		engine.setConfig(next);
+	const reloadConfig = (ctx: ExtensionContext): void => {
+		engine.setConfig(loadConfig(ctx));
+		const policyError = engine.getPolicyError();
+		if (policyError) {
+			sessionAllowedExternalWriteDirs.clear();
+			if (ctx.hasUI) ctx.ui.notify(policyError, "error");
+			else console.warn(`[codex-guardian] ${policyError}`);
+		}
 	};
 
 	const refreshStatus = (ctx: ExtensionContext | undefined = activeCtx): void => {
@@ -166,7 +179,9 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 		if (totalAuto > 0) counts.push(`✓${totalAuto}`);
 		if (stats.denied > 0) counts.push(`✗${stats.denied}`);
 		const counter = counts.length > 0 ? ` ${counts.join(" ")}` : "";
-		if (mode === "auto") {
+		if (engine.getPolicyError()) {
+			ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg("error", `✗ guardian:policy${counter}`));
+		} else if (mode === "auto") {
 			ctx.ui.setStatus(
 				STATUS_KEY,
 				ctx.ui.theme.fg("accent", `❖ guardian:auto${counter}`),
@@ -239,8 +254,9 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 				async (details, _query, log): Promise<PermissionSystemAuthorizerVerdict> => {
 					const ctx = activeCtx;
 					if (!ctx) {
-						return engine.getConfig().strictAutoReview
-							? { kind: "deny", reason: "[codex-guardian] 无活动会话上下文，按 fail-closed 策略拒绝。" }
+						const policyError = engine.getPolicyError();
+						return policyError || engine.getConfig().strictAutoReview
+							? { kind: "deny", reason: `[codex-guardian] ${policyError ?? "无活动会话上下文，按 fail-closed 策略拒绝。"}` }
 							: { kind: "defer" };
 					}
 
@@ -323,9 +339,9 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 		}
 		if (!check.needsReview) return undefined;
 
-		for (const allowedDir of sessionAllowedExternalWriteDirs) {
-			if (isPathInside(check.canonicalPath, allowedDir)) {
-				return undefined;
+		if (!engine.getPolicyError()) {
+			for (const allowedDir of sessionAllowedExternalWriteDirs) {
+				if (isPathInside(check.canonicalPath, allowedDir)) return undefined;
 			}
 		}
 
@@ -392,6 +408,8 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 			signal: ctx.signal,
 			blockedKind: "permission",
 		});
+		const policyError = engine.getPolicyError();
+		if (policyError) return { block: true, reason: `[codex-guardian] ${policyError}` };
 		if (!choice || choice === "Deny") {
 			return { block: true, reason: "User denied external file write." };
 		}

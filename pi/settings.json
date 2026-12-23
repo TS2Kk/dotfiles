@@ -19,6 +19,8 @@
     "opencode-go/muse-ember-1.1",
     "rainyun/deepseek-v4.1-flash-1214",
     "magpie/codex/gpt-6-luna",
+    "magpie/codex/gpt-6.2-sol",
+    "magpie/codex/gpt-6.3-astra",
     "magpie/rainyun/deepseek-v4.1-flash-1214"
   ],
   "compaction": {
@@ -43,10 +45,17 @@
       "rainyun/deepseek-v4.1-flash-1214": { "reserveTokens": 400000, "keepRecentTokens": 80000 },
       "magpie/rainyun/deepseek-v4.1-flash-1214": { "reserveTokens": 419430, "keepRecentTokens": 80000 },
       "magpie/codex/gpt-6-luna": { "reserveTokens": 108800, "keepRecentTokens": 40000 },
+      "magpie/codex/gpt-6.2-sol": { "reserveTokens": 200000, "keepRecentTokens": 50000 },
+      "openai-codex/gpt-6.2-sol": { "reserveTokens": 200000, "keepRecentTokens": 50000 },
+      "magpie/codex/gpt-6.3-astra": { "reserveTokens": 108800, "keepRecentTokens": 40000 },
       "magpie/codex/gpt-5.6-luna": { "reserveTokens": 108800, "keepRecentTokens": 40000 },
       "magpie/grok/grok-4.7": { "reserveTokens": 102400, "keepRecentTokens": 40000 },
       "magpie/grok/grok-4.7@500k": { "reserveTokens": 200000, "keepRecentTokens": 50000 }
     }
+  },
+  "mycfgCompactionGenerated": {
+    "magpie/codex/gpt-6.2-sol": { "reserveTokens": 200000, "keepRecentTokens": 50000 },
+    "magpie/codex/gpt-6.3-astra": { "reserveTokens": 108800, "keepRecentTokens": 40000 }
   },
   "theme": "github-dark",
   "quietStartup": "header",

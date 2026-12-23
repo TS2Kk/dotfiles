@@ -6,7 +6,7 @@ for cmd in mktemp cmp grep; do require_command "$cmd"; done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 repo="$tmp/repo with spaces"
-mkdir -p "$repo"/{autostart,hypr,alacritty/themes,kitty/themes,tool,tools/lib} "$tmp/home dir" "$tmp/work"
+mkdir -p "$repo"/{autostart,hypr,alacritty/themes,kitty/themes,pi,tool,tools/lib} "$tmp/home dir" "$tmp/work"
 cp -- "$ROOT/install.sh" "$repo/install.sh"
 cp -- "$ROOT/tools/check-sync.sh" "$repo/tools/check-sync.sh"
 cp -- "$ROOT/tools/lib/manifest.sh" "$repo/tools/lib/manifest.sh"
@@ -16,6 +16,7 @@ cp -- "$ROOT/alacritty/alacritty.toml" "$repo/alacritty/"
 cp -- "$ROOT/alacritty/themes/noctalia.toml" "$repo/alacritty/themes/"
 cp -- "$ROOT/kitty/kitty.conf" "$repo/kitty/"
 cp -- "$ROOT/kitty/themes/noctalia.conf" "$repo/kitty/themes/"
+cp -- "$ROOT/pi/models.json" "$repo/pi/"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/tool/mycfg-post"
 printf '#!/usr/bin/env bash\nexit 3\n' > "$repo/tool/mycfg-migrate"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/tool/mycfg-pkgs"
@@ -28,6 +29,7 @@ alacritty/themes/noctalia.toml	~/.config/alacritty/themes/noctalia.toml	user	gen
 kitty/kitty.conf	~/.config/kitty/kitty.conf	user	kitty config
 kitty/themes/noctalia.conf	~/.config/kitty/themes/noctalia.conf	user	generated kitty theme	state
 EOF
+awk -F '\t' '$1 == "pi/models.json" { print }' "$ROOT/MANIFEST.tsv" >> "$repo/MANIFEST.tsv"
 
 awk -F '\t' '
   $1 == "hypr/noctalia.lua" { hypr = $5 }
@@ -50,11 +52,18 @@ alacritty_config="$HOME/.config/alacritty/alacritty.toml"
 alacritty_theme="$HOME/.config/alacritty/themes/noctalia.toml"
 kitty_config="$HOME/.config/kitty/kitty.conf"
 kitty_theme="$HOME/.config/kitty/themes/noctalia.conf"
+pi_models="$HOME/.pi/agent/models.json"
 
 run > "$tmp/plan.log" || fail '首次计划成功'
 [[ -z "$(find "$HOME" -mindepth 1 -print -quit)" ]] || fail '计划模式不写入 HOME'
 grep -q '计划  hypr/noctalia.lua' "$tmp/plan.log" || fail '计划包含缺失的 Hyprland 主题'
 pass '计划模式不写生成主题或自启种子'
+
+run --apply --pi > "$tmp/pi.log" || fail 'Pi 定向安装成功'
+cmp -s "$repo/pi/models.json" "$pi_models" || fail 'Pi 定向安装初始化 Pi 模型目录'
+[[ ! -e "$autostart" && ! -e "$kitty_config" ]] || fail 'Pi 定向安装保留其他应用配置'
+! grep -q 'MIME defaults\|工作区绑定\|绑定  ' "$tmp/pi.log" || fail 'Pi 定向安装跳过全局安装步骤'
+pass 'Pi 定向安装初始化配置并跳过其他应用和安装后步骤'
 
 run --apply > "$tmp/first.log" || fail '首次安装成功'
 grep -q '^Exec="/usr/bin/manggo" --mygo-opened-at-login$' "$autostart" ||
@@ -81,6 +90,8 @@ Terminal=false
 X-GNOME-Autostart-enabled=false
 EOF
 printf 'user edited alacritty\n' > "$alacritty_config"
+printf '%s\n' '{"providers":{"magpie":{"models":[{"id":"custom","contextWindow":500000}]}}}' > "$tmp/generated-models.json"
+cp -- "$tmp/generated-models.json" "$pi_models"
 run --apply > "$tmp/second.log" || fail '重复安装成功'
 cmp -s <(printf -- '-- custom theme\n') "$hypr_theme" || fail '普通重装保留已有 Hyprland 主题'
 cmp -s <(printf '[custom]\nkept = true\n') "$alacritty_theme" || fail '普通重装保留已有 alacritty 主题'
@@ -91,6 +102,8 @@ grep -q 'Exec="/custom/manggo"' "$autostart" && grep -q 'X-GNOME-Autostart-enabl
 pass '普通重装保留生成主题和应用管理的自启设置'
 cmp -s "$repo/alacritty/alacritty.toml" "$alacritty_config" || fail '普通重装仍安装 alacritty 声明式配置'
 pass '普通重装仍安装 alacritty 声明式配置'
+cmp -s "$tmp/generated-models.json" "$pi_models" || fail '普通重装保留 Magpie 模型目录'
+pass '普通重装保留 Magpie 模型目录'
 
 (cd "$tmp/work" && "$repo/tools/check-sync.sh" > "$tmp/sync-drift.log") ||
   fail '生成主题漂移不计同步失败'

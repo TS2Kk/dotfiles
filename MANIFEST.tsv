@@ -52,7 +52,7 @@ nvim/	~/.config/nvim/	user	lazy.nvim + 原生 LSP
 pi/AGENTS.md	~/.pi/agent/AGENTS.md	user	Pi Agent 全局工作纪律、工具协作与安全红线
 pi/APPEND_SYSTEM.md	~/.pi/agent/APPEND_SYSTEM.md	user	Pi Agent 常驻系统提示行为内核（证据分级、验证门禁、两击熔断与不可信数据隔离）
 pi/keybindings.json	~/.pi/agent/keybindings.json	user	Pi Agent 快捷键配置（避开本机 tmux/Kitty 占用键位）
-pi/models.json	~/.pi/agent/models.json	user	Pi Agent 自定义模型与 provider 覆盖配置（含本地 magpie 网关占位 key 与 rainyun 直连）
+pi/models.json	~/.pi/agent/models.json	user	Pi 模型目录初始种子，已有目录由 Magpie 或用户维护	state
 pi/settings.json	~/.pi/agent/settings.json	user	Pi Agent 初始配置种子（运行时会随模型/扩展状态漂移）	state
 pi/themes/github-dark.json	~/.pi/agent/themes/github-dark.json	user	Pi Agent Neovim 同款 GitHub Dark Default 高可读配色主题
 pi/extensions/powerline-footer/theme.json	~/.pi/agent/extensions/powerline-footer/theme.json	user	Pi Agent Powerline 底栏 GitHub Dark 配色（禁用彩色 think 渐变）
@@ -67,6 +67,7 @@ pi/extensions/omp-tail-preview.ts	~/.pi/agent/extensions/omp-tail-preview.ts	use
 pi/extensions/codex-sandbox.ts	~/.pi/agent/extensions/codex-sandbox.ts	user	Pi Agent Codex 风格 bubblewrap 内核沙箱扩展（默认 workspace-write + 断网 + 密钥隐身 + 按需提权）
 pi/extensions/shared/	~/.pi/agent/extensions/shared/	user	Pi Agent 沙箱与敏感路径共享核心模块（codex-sandbox 与 tmux-shell 共用）	mirror
 pi/extensions/codex-guardian/	~/.pi/agent/extensions/codex-guardian/	user	Pi Agent Codex Guardian 自动审批扩展（execpolicy 前缀规则、可信/不可信隔离审查、沙箱提权与 pi-permission-system 统一裁决）	mirror
+pi/codex-guardian.managed	~/.pi/agent/extensions/.codex-guardian-managed	user	Pi Agent Guardian 托管策略标记，基线文件丢失时继续阻断越界审查
 pi/codex-guardian.policy.json	~/.pi/agent/codex-guardian.policy.json	user	Pi Agent Codex Guardian 托管安全基线策略（execpolicy 规则与指令，随 install.sh 自动更新）
 pi/codex-guardian.json	~/.pi/agent/codex-guardian.json	user	Pi Agent Codex Guardian 用户运行态偏好覆盖（/guardian 运行时会改写）	state
 pi/extensions/turn-metrics.ts	~/.pi/agent/extensions/turn-metrics.ts	user	Pi Agent 当轮工作时长、实时 tok/s、思考档位与上条提示词底栏片段发布扩展（对接 powerline customItems）
@@ -97,6 +98,7 @@ rpiv-todo/config.json	~/.config/rpiv-todo/config.json	user	Pi rpiv-todo 配置�
 pi-telegram/AGENTS.md	~/.pi/telegram/AGENTS.md	user	Pi Telegram 独立远程入口工作纪律
 pi-telegram/settings.json	~/.pi/telegram/settings.json	user	Pi Telegram 独立远程入口配置种子（与全局 Pi 隔离）	state
 pi-telegram/extensions/pi-permission-system/config.json	~/.pi/telegram/extensions/pi-permission-system/config.json	user	Pi Telegram 远程入口保守权限策略与敏感路径黑名单
+pi/codex-guardian.managed	~/.pi/telegram/extensions/.codex-guardian-managed	user	Pi Telegram Guardian 托管策略标记
 pi-telegram/codex-guardian.policy.json	~/.pi/telegram/codex-guardian.policy.json	user	Pi Telegram 远程入口 Codex Guardian 托管保守基线策略（随 install.sh 自动更新）
 pi-telegram/codex-guardian.json	~/.pi/telegram/codex-guardian.json	user	Pi Telegram 远程入口 Codex Guardian 用户运行态偏好覆盖（/guardian 运行时会改写）	state
 shared/skills/dotfiles-sync/	~/.pi/agent/skills/dotfiles-sync/	user	Pi Agent dotfiles 同步与校验规范技能	mirror
@@ -116,6 +118,7 @@ local/completions/_ctfrun	~/.oh-my-zsh/custom/completions/_ctfrun	user	ctfrun/ct
 local/bin/hmcl-bin	~/.local/bin/hmcl-bin	user	HMCL 的 java/xwayland 包装
 local/bin/mailsend	~/.local/bin/mailsend	user	命令行发信：复用 Thunderbird 凭据（password / Gmail XOAUTH2），不落明文密码
 local/bin/mycfg-desktop	~/.local/bin/mycfg-desktop	user	桌面管理命令入口（Hyprland 显示档位、Portal 只读检查、默认应用与维护）
+local/bin/mycfg-pi-compaction	~/.local/bin/mycfg-pi-compaction	user	按本机 Magpie 模型窗口同步 Pi 自动压缩阈值
 local/lib/mycfg-desktop/	~/.local/lib/mycfg-desktop/	user	Hyprland 显示档位、Portal 检查、默认应用与维护检查实现	mirror
 local/bin/pi-telegram-daemon	~/.local/bin/pi-telegram-daemon	user	Pi Telegram 无头守护启动器（共享 auth/models/memory 软链与 RPC 保活）
 micmute-led/micmute-led-sync.sh	~/.local/bin/micmute-led-sync.sh	user	麦克风静音 LED 同步脚本

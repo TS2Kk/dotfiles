@@ -102,12 +102,11 @@ export function getGuardianArgumentCompletions(argumentPrefix: string): Autocomp
 function formatStatusReport(engine: GuardianEngine, ctx: ExtensionCommandContext, agentDir: string): string {
 	const cfg = engine.getConfig();
 	const stats = engine.getStats();
-	const resolvedModel = engine.resolveReviewModel(ctx);
-	const effectiveThinking = resolveEffectiveThinkingLevel(resolvedModel, cfg.thinkingLevel);
-	const modelText =
-		cfg.provider && cfg.model
-			? `${cfg.provider}/${cfg.model}${resolvedModel ? "" : " (未找到，回退会话模型)"}`
-			: `跟随主会话 (${resolvedModel ? `${resolvedModel.provider}/${resolvedModel.id}` : "未选定"})`;
+	const { configured, model, fallback } = engine.resolveReviewModelSelection(ctx);
+	const effectiveThinking = resolveEffectiveThinkingLevel(model, cfg.thinkingLevel);
+	const actualModel = model ? `${model.provider}/${model.id}` : "未选定";
+	const fallbackText = fallback ? (model ? "会话模型" : "会话模型不可用") : "无";
+	const policyError = engine.getPolicyError();
 	const thinkingText =
 		effectiveThinking === cfg.thinkingLevel
 			? effectiveThinking
@@ -115,9 +114,10 @@ function formatStatusReport(engine: GuardianEngine, ctx: ExtensionCommandContext
 	const breakerMs = engine.breakerRemainingMs();
 	const lines = [
 		`Codex Guardian 状态:`,
-		`  自动审批: ${cfg.reviewer === "auto" ? "开启 (auto)" : "关闭 (user)"} · 严格拦截: ${cfg.strictAutoReview ? "开" : "关"}`,
+		`  自动审批: ${cfg.reviewer === "auto" ? "开启 (auto)" : "关闭 (user)"}${policyError ? "（基线故障，审查已阻断）" : ""} · 严格拦截: ${cfg.strictAutoReview ? "开" : "关"}`,
 		`  风险上限: ${cfg.maxAutoApproveRisk} · 中风险授权要求: ${cfg.minAuthorizationForMedium} · 策略: ${cfg.profile}`,
-		`  审查模型: ${modelText} · 思考档位: ${thinkingText}`,
+		`  配置模型: ${configured ?? "跟随主会话"} · 实际模型: ${actualModel} · 回退: ${fallbackText}`,
+		`  思考档位: ${thinkingText}`,
 		`  静态规则: ${cfg.rules.length} 条 · 超时: ${cfg.timeoutMs}ms`,
 		`  本会话统计: ✓放行=${stats.allowed} ✓联网=${stats.allowedNet} ✗拦截=${stats.denied} ?人工=${stats.deferred} (规则=${stats.execpolicyHits}, AI=${stats.llmReviews})`,
 	];
@@ -130,6 +130,8 @@ function formatStatusReport(engine: GuardianEngine, ctx: ExtensionCommandContext
 			`  最近一条: [${last.outcome} · ${last.riskLevel}/${last.riskScore} · ${formatDecisionSource(last.decisionSource)}] ${summarizeTargetOneLine(last.value)}`,
 		);
 	}
+	if (policyError) lines.push(`  ${policyError}`);
+	else if (cfg.policy?.kind === "legacy") lines.push("  策略来源: 旧版单文件");
 	lines.push(`  策略文件: ${getGlobalGuardianPolicyPath(agentDir)}`);
 	lines.push(`  用户配置: ${getGlobalGuardianConfigPath(agentDir)}`);
 	return lines.join("\n");
@@ -205,24 +207,13 @@ async function openGuardianSettingsPanel(
 			const getMainRows = (): MainRowDef[] => {
 				const cfg = engine.getConfig();
 				const stats = engine.getStats();
-				const configuredFound =
-					cfg.provider && cfg.model
-						? ctx.modelRegistry.find(cfg.provider, cfg.model)
-						: undefined;
-				const activeModel = engine.resolveReviewModel(ctx);
-				const effectiveThinking = resolveEffectiveThinkingLevel(activeModel, cfg.thinkingLevel);
-
-				let modelValue: string;
-				let modelColor: MainRowDef["valueColor"] = "accent";
-				if (cfg.provider && cfg.model) {
-					modelValue = configuredFound
-						? `${cfg.provider}/${cfg.model}`
-						: `${cfg.provider}/${cfg.model} (回退)`;
-					modelColor = configuredFound ? "accent" : "warning";
-				} else {
-					modelValue = activeModel ? `跟随会话 (${activeModel.id})` : "跟随会话";
-					modelColor = "muted";
-				}
+				const { configured, model, fallback } = engine.resolveReviewModelSelection(ctx);
+				const effectiveThinking = resolveEffectiveThinkingLevel(model, cfg.thinkingLevel);
+				const actualModel = model ? `${model.provider}/${model.id}` : "未选定";
+				const modelValue = fallback
+					? `${configured} → ${actualModel} (回退)`
+					: configured ?? `跟随会话 (${actualModel})`;
+				const modelColor = fallback ? "warning" : configured ? "accent" : "muted";
 
 				const thinkingValue =
 					effectiveThinking === cfg.thinkingLevel
@@ -335,7 +326,8 @@ async function openGuardianSettingsPanel(
 				} else if (id === "reload") {
 					hooks.reloadConfig(ctx);
 					hooks.refreshStatus(ctx);
-					notice = "已重新加载策略与配置";
+					const policyError = engine.getPolicyError();
+					notice = policyError ? undefined : "已重新加载策略与配置";
 				}
 				tui.requestRender();
 			};
@@ -385,8 +377,10 @@ async function openGuardianSettingsPanel(
 				mainIdx = clampIndex(mainIdx, 0, rows.length - 1);
 
 				const safeW = Math.max(16, width);
-				const badgeText =
-					breakerMs > 0
+				const policyError = engine.getPolicyError();
+				const badgeText = policyError
+					? theme.fg("error", "[基线故障]")
+					: breakerMs > 0
 						? theme.fg("error", `[熔断 ${Math.ceil(breakerMs / 1000)}s]`)
 						: cfg.reviewer === "auto"
 							? theme.fg("success", "[AUTO]")
@@ -417,9 +411,11 @@ async function openGuardianSettingsPanel(
 
 				const selectedRow = rows[mainIdx];
 				body.push({ line: "" });
-				const descText = notice
-					? theme.fg("success", `✓ ${notice}`)
-					: theme.fg("dim", selectedRow.description);
+				const descText = policyError
+					? theme.fg("error", policyError)
+					: notice
+						? theme.fg("success", `✓ ${notice}`)
+						: theme.fg("dim", selectedRow.description);
 				body.push({ line: `  ${truncateToWidth(descText, Math.max(8, safeW - 4), "…")}` });
 
 				const footer = theme.fg("dim", "↑↓/jk 移动 · Enter/←→ 切换 · Esc/q 关闭");
@@ -783,9 +779,11 @@ export async function handleGuardianCommand(
 			// ignore persistence error
 		}
 		hooks.refreshStatus(ctx);
+		const policyError = engine.getPolicyError();
+		const modeText = mode === "auto" ? "已开启" : "已关闭（人工确认）";
 		ctx.ui.notify(
-			mode === "auto" ? "Guardian 自动审批：已开启" : "Guardian 自动审批：已关闭（人工确认）",
-			"info",
+			policyError ? `Guardian 模式已设为 ${mode}。${policyError}` : `Guardian 自动审批：${modeText}`,
+			policyError ? "warning" : "info",
 		);
 	};
 
@@ -817,12 +815,11 @@ export async function handleGuardianCommand(
 	if (sub === "reload") {
 		hooks.reloadConfig(ctx);
 		hooks.refreshStatus(ctx);
-		ctx.ui.notify("已重新加载 Guardian 配置。", "info");
+		if (!engine.getPolicyError()) ctx.ui.notify("已重新加载 Guardian 配置。", "info");
 		return;
 	}
 
 	if (sub === "thinking" || sub === "effort" || sub === "level") {
-		const cfg = engine.getConfig();
 		const reviewModel = engine.resolveReviewModel(ctx);
 		const supported = getModelSupportedThinkingLevels(reviewModel);
 		let level = tail.toLowerCase();
@@ -836,8 +833,8 @@ export async function handleGuardianCommand(
 			ctx.ui.notify(`用法：/guardian thinking <${supported.join("|")}>`, "warning");
 			return;
 		}
-		const effective = resolveEffectiveThinkingLevel(reviewModel, level);
-		engine.setConfig({ ...cfg, thinkingLevel: level });
+		const effective = resolveEffectiveThinkingLevel(engine.resolveReviewModel(ctx), level);
+		engine.setConfig({ ...engine.getConfig(), thinkingLevel: level });
 		try {
 			saveGlobalGuardianPatch({ thinkingLevel: level }, agentDir);
 		} catch {
@@ -888,6 +885,11 @@ export async function handleGuardianCommand(
 	if (sub === "check") {
 		if (!tail) {
 			ctx.ui.notify("用法：/guardian check <bash command>", "warning");
+			return;
+		}
+		const policyError = engine.getPolicyError();
+		if (policyError) {
+			ctx.ui.notify(policyError, "error");
 			return;
 		}
 		const cfg = engine.getConfig();
@@ -985,11 +987,7 @@ export async function handleGuardianCommand(
 			await handleGuardianCommand(`risk ${cfg.maxAutoApproveRisk === "medium" ? "low" : "medium"}`, ctx, hooks);
 		} else if (picked === "查看状态") ctx.ui.notify(formatStatusReport(engine, ctx, agentDir), "info");
 		else if (picked === "查看审批记录") ctx.ui.notify(formatRecentLog(engine), "info");
-		else if (picked === "重载配置") {
-			hooks.reloadConfig(ctx);
-			hooks.refreshStatus(ctx);
-			ctx.ui.notify("已重新加载 Guardian 配置。", "info");
-		}
+		else if (picked === "重载配置") await handleGuardianCommand("reload", ctx, hooks);
 		return;
 	}
 

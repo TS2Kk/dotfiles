@@ -193,49 +193,44 @@ function createWriteCard(modules: OmpModules): CardBuilder {
 	};
 }
 
-async function loadOmpModules(): Promise<OmpModules | undefined> {
-	try {
-		const sourceDir = join(getAgentDir(), "npm", "node_modules", "pi-omp-tools", "src");
-		const load = (relative: string) => import(join(sourceDir, relative));
-		const [card, pane, common, edit, write, format] = await Promise.all([
-			load("card.ts"),
-			load("output-pane.ts"),
-			load("tools/common.ts"),
-			load("tools/edit.ts"),
-			load("tools/write.ts"),
-			load("format.ts"),
-		]);
-		if (
-			typeof card.createCardRenderers !== "function" ||
-			typeof pane.formatOutputPane !== "function" ||
-			typeof common.lines !== "function" ||
-			typeof common.pathArg !== "function" ||
-			typeof common.resultText !== "function" ||
-			typeof common.stringArg !== "function" ||
-			typeof edit.EDIT_PREVIEW_LINES !== "number" ||
-			typeof edit.diffCounts !== "function" ||
-			typeof edit.editPairs !== "function" ||
-			typeof write.WRITE_PREVIEW_LINES !== "number" ||
-			typeof format.plural !== "function"
-		) {
-			return undefined;
-		}
-		return {
-			createCardRenderers: card.createCardRenderers,
-			formatOutputPane: pane.formatOutputPane,
-			common,
-			edit,
-			write,
-			format,
-		};
-	} catch {
-		return undefined;
+async function loadOmpModules(): Promise<OmpModules> {
+	const sourceDir = join(getAgentDir(), "npm", "node_modules", "pi-omp-tools", "src");
+	const load = (relative: string) => import(join(sourceDir, relative));
+	const [card, pane, common, edit, write, format] = await Promise.all([
+		load("card.ts"),
+		load("output-pane.ts"),
+		load("tools/common.ts"),
+		load("tools/edit.ts"),
+		load("tools/write.ts"),
+		load("format.ts"),
+	]);
+	if (
+		typeof card.createCardRenderers !== "function" ||
+		typeof pane.formatOutputPane !== "function" ||
+		typeof common.lines !== "function" ||
+		typeof common.pathArg !== "function" ||
+		typeof common.resultText !== "function" ||
+		typeof common.stringArg !== "function" ||
+		typeof edit.EDIT_PREVIEW_LINES !== "number" ||
+		typeof edit.diffCounts !== "function" ||
+		typeof edit.editPairs !== "function" ||
+		typeof write.WRITE_PREVIEW_LINES !== "number" ||
+		typeof format.plural !== "function"
+	) {
+		throw new Error("pi-omp-tools 的源码接口已变化，edit/write 使用原有预览渲染。");
 	}
+	return {
+		createCardRenderers: card.createCardRenderers,
+		formatOutputPane: pane.formatOutputPane,
+		common,
+		edit,
+		write,
+		format,
+	};
 }
 
 export default async function ompTailPreviewExtension(pi: ExtensionAPI): Promise<void> {
 	const modules = await loadOmpModules();
-	if (!modules) return;
 	const builders: Record<string, CardBuilder> = {
 		edit: createEditCard(modules),
 		write: createWriteCard(modules),

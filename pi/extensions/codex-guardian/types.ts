@@ -36,7 +36,15 @@ export interface ExecPolicyRule {
 	scope?: ExecPolicyScope;
 }
 
+export type GuardianPolicyFailure = "missing" | "unreadable" | "invalid";
+
+type GuardianPolicyStatus =
+	| { kind: "managed" | "legacy" }
+	| { kind: "fault"; failure: GuardianPolicyFailure; reason: string };
+
 export interface GuardianConfig {
+	/** Source of the loaded policy, including faults that prevent Guardian approval. */
+	policy?: GuardianPolicyStatus;
 	/** Codex `approvals_reviewer`: "auto" (Guardian Auto-Review) or "user" (manual confirmation). */
 	reviewer: ReviewerMode;
 	/** Policy profile: "local" (interactive dev/CTF) or "telegram" (conservative headless remote). */

@@ -16,24 +16,12 @@ export default function rememberModel(pi: ExtensionAPI) {
 		if (!provider || !modelId) return;
 
 		try {
-			const settings = SettingsManager.create(ctx.cwd || process.cwd(), getAgentDir());
+			const settings = SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: false });
 			if (settings.getDefaultProvider() === provider && settings.getDefaultModel() === modelId) {
 				return;
 			}
 
 			settings.setDefaultModelAndProvider(provider, modelId);
-
-			const enabledModels = settings.getEnabledModels();
-			if (enabledModels && enabledModels.length > 0) {
-				const modelRef = `${provider}/${modelId}`;
-				const alreadyCovered = enabledModels.some(
-					(pattern) => pattern.includes("*") || pattern.toLowerCase() === modelRef.toLowerCase(),
-				);
-				if (!alreadyCovered) {
-					settings.setEnabledModels([...enabledModels, modelRef]);
-				}
-			}
-
 			await settings.flush();
 		} catch {
 			// Best-effort persistence: never break interactive model switching.
