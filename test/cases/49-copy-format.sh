@@ -19,7 +19,7 @@ const { countRawLines, createCopyRawHandler, createTuiSelectionCopier, extractLa
 
 // 1) keybindings.json releases the shortcut key from app.message.copy but keeps built-in copy paths reachable
 const keybindings = JSON.parse(readFileSync(join(root, "pi/keybindings.json"), "utf8"));
-assert.equal(keybindings["app.message.copy"], "ctrl+alt+c");
+assert.deepEqual(keybindings["app.message.copy"], []);
 assert.notEqual(keybindings["app.message.copy"], "ctrl+shift+c");
 
 // 2) Extraction mirrors getLastAssistantText() and keeps raw Markdown untouched
@@ -324,7 +324,7 @@ assert.equal(error, undefined);
 const keybindings = new KeybindingsManager(bindings);
 assert.deepEqual(keybindings.getConflicts(), []);
 const resolved = keybindings.getEffectiveConfig();
-assert.equal(resolved["app.message.copy"], "ctrl+alt+c");
+assert.deepEqual(resolved["app.message.copy"], []);
 const normalizedShortcut = shortcutKey.toLowerCase();
 const actionsOnShortcut = Object.entries(resolved).flatMap(([action, value]) => {
 	const keys = Array.isArray(value) ? value : [value];

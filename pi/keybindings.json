@@ -4,7 +4,7 @@
   "app.session.tree": "alt+shift+t",
   "app.model.select": "ctrl+l",
   "app.model.cycleForward": "ctrl+p",
-  "app.message.copy": "ctrl+alt+c",
+  "app.message.copy": [],
   "app.clipboard.pasteImage": ["ctrl+shift+v", "ctrl+v"],
   "tui.editor.cursorLeft": ["left"]
 }
