@@ -1,21 +1,24 @@
-import { isKeyRelease, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+	collectModelOptions, decodeInputKey, isKeyReleaseSeq, padToWidth, renderBottomPanel,
+	resolveEffectiveThinkingLevel, truncateToWidth, visibleWidth, wrapPlainText,
+	type BottomPanelHit, type BottomPanelRow,
+} from "./shared/bottom-panel.ts";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { compact, getAgentDir, SettingsManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const run = promisify(execFile);
-const flash = "rainyun/deepseek-v4.1-flash-1214";
-const modes = { native: "Pi 原生", structured: "当前模型 · 结构化", deepseek: "Rainyun DeepSeek Flash · low" };
-type Mode = keyof typeof modes;
+const legacyFlash = "magpie/rainyun/deepseek-v4.1-flash-1214";
 
 // Never allow a project's settings to opt the user into another upstream.
 function globalSettings(ctx: ExtensionContext) {
 	return SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: false }).getGlobalSettings();
 }
-function summaryMode(ctx: ExtensionContext): Mode {
+function summaryMode(ctx: ExtensionContext): string {
 	const value = (globalSettings(ctx) as { mycfgContextSummary?: string }).mycfgContextSummary;
-	return value === "deepseek" || value === "structured" ? value : "native";
+	if (value === "deepseek") return legacyFlash;
+	return typeof value === "string" && (value === "structured" || /^[^/\s]+\/\S+$/.test(value)) ? value : "native";
 }
 
 async function sync(ctx: ExtensionContext, args: string[] = [], explicit = false) {
@@ -35,66 +38,111 @@ async function sync(ctx: ExtensionContext, args: string[] = [], explicit = false
 
 type Row = [label: string, value?: string, hint?: string];
 const number = (n: number) => n.toLocaleString("en-US");
-const modelName = (id: string) => id.split("/").at(-1) ?? id;
 
-// Keep the editor mounted. Each child dialog returns to its caller on Esc.
 async function panel(ctx: ExtensionContext, title: string, rows: Row[], options: {
 	start?: number; info?: string[]; root?: boolean; numeric?: number;
+	picker?: { current: number; query: string };
 } = {}) {
-	return ctx.ui.custom<{ index: number; values: string[] } | undefined>((tui, theme, _, done) => {
+	return ctx.ui.custom<{ index: number; values: string[]; query: string } | undefined>((tui, theme, _, done) => {
 		let index = Math.max(0, options.start ?? 0);
 		const values = rows.map(row => row[1] ?? "");
 		let replace = true;
+		let searching = false;
+		let query = options.picker?.query ?? "";
+		let hits: BottomPanelHit[] = [];
+		const filtered = () => rows.map((_, i) => i).filter(i => !query ||
+			query.toLowerCase().trim().split(/\s+/).every(term => rows[i][0].toLowerCase().includes(term)));
+		const select = (i: number) => {
+			if (i < (options.numeric ?? 0)) {
+				index = i;
+				replace = true;
+				tui.requestRender();
+			} else done({ index: i, values, query });
+		};
 		return {
 			invalidate() {},
-			handleInput(key) {
-				if (isKeyRelease(key)) return;
-				if (matchesKey(key, "escape") || matchesKey(key, "ctrl+c") || key === "q") return done(undefined);
-				if (matchesKey(key, "up") || key === "k" || matchesKey(key, "shift+tab")) {
-					index = (index + rows.length - 1) % rows.length;
+			handleMouse(event) {
+				if (event.type !== "click" || event.button !== "left") return;
+				const hit = hits.find(h => h.y === event.y);
+				if (hit) { hit.action(); return { handled: true }; }
+			},
+			handleInput(data) {
+				if (isKeyReleaseSeq(data)) return;
+				const key = decodeInputKey(data);
+				const ch = key.kind === "char" ? key.char : "";
+				const list = filtered();
+				const move = (step: number) => {
+					if (list.length) index = list[(list.indexOf(index) + step + list.length) % list.length];
 					replace = true;
-				} else if (matchesKey(key, "down") || key === "j" || matchesKey(key, "tab")) {
-					index = (index + 1) % rows.length;
-					replace = true;
-				} else if (matchesKey(key, "enter")) {
-					if (index >= (options.numeric ?? 0)) return done({ index, values });
-					index++;
-					replace = true;
-				} else if (index < (options.numeric ?? 0)) {
-					if (matchesKey(key, "backspace")) values[index] = values[index].slice(0, -1);
-					else if (/^[0-9]$/.test(key)) values[index] = ((replace ? "" : values[index]) + key).slice(0, 9);
+				};
+				if (key.kind === "ctrl+c") return done(undefined);
+				if (key.kind === "up" || key.kind === "ctrl+k" || data === "\x1b[Z") move(-1);
+				else if (key.kind === "down" || key.kind === "ctrl+j" || data === "\t") move(1);
+				else if (key.kind === "enter") {
+					if (index < (options.numeric ?? 0)) move(1);
+					else if (list.includes(index)) return select(index);
+				} else if (searching) {
+					if (key.kind === "escape") searching = false;
+					else {
+						if (key.kind === "backspace") query = query.slice(0, -1);
+						else if (ch || key.kind === "space") query += ch || " ";
+						else return;
+						index = filtered()[0] ?? -1;
+					}
+				} else if (key.kind === "escape" || ch === "q" || ch === "Q" ||
+					(!options.root && (key.kind === "left" || ch === "h"))) return done(undefined);
+				else if (options.picker && ch === "/") searching = true;
+				else if (ch === "k") move(-1);
+				else if (ch === "j") move(1);
+				else if (key.kind === "right" || ch === "l" || key.kind === "space" ||
+					(options.root && (index === 1 || index === 3) && (key.kind === "left" || ch === "h"))) {
+					if (list.includes(index)) return select(index);
+				} else if (index >= 0 && index < (options.numeric ?? 0)) {
+					if (key.kind === "backspace") values[index] = values[index].slice(0, -1);
+					else if (/^[0-9]$/.test(ch)) values[index] = ((replace ? "" : values[index]) + ch).slice(0, 9);
 					else return;
 					replace = false;
 				}
 				tui.requestRender();
 			},
 			render(width) {
-				const inner = Math.max(1, width - 6);
-				const border = (s: string) => theme.fg("border", s);
-				const line = (s: string) => {
-					const body = truncateToWidth(s, inner, "…");
-					return border("│") + "  " + body + " ".repeat(inner - visibleWidth(body) + 2) + border("│");
-				};
-				const edge = (l: string, r: string) => border(l + "─".repeat(Math.max(0, width - 2)) + r);
-				const info = (options.info ?? []).flatMap(s => wrapTextWithAnsi(s, inner));
-				const count = Math.max(1, Math.min(rows.length, tui.terminal.rows - info.length - 10));
-				const first = Math.max(0, Math.min(index - Math.floor(count / 2), rows.length - count));
-				const lines = [edge("╭","╮"), line(theme.bold(theme.fg("accent", title))),
-					...info.map(s => line(theme.fg("muted", s))), line("")];
-				for (let i = first; i < first + count; i++) {
-					const active = index === i;
-					const label = (active ? "› " : "  ") + rows[i][0];
-					const value = truncateToWidth(values[i], Math.max(0, inner - visibleWidth(label) - 1), "…");
-					const gap = " ".repeat(Math.max(1, inner - visibleWidth(label) - visibleWidth(value)));
-					lines.push(line((active ? theme.bold(theme.fg("accent", label)) : label) + gap +
-						theme.fg(active ? "accent" : "muted", value)));
+				const body: BottomPanelRow[] = [];
+				const list = filtered();
+				const position = list.indexOf(index);
+				const badge = options.picker ? "[" + (position + 1) + "/" + list.length + "]" : "";
+				if (options.picker) {
+					body.push({ line: "  " + theme.fg(searching ? "accent" : "dim", "/ " +
+						(query || (searching ? "输入筛选模型…" : "搜索模型")) + (searching ? "▏" : "")) });
+					if (!list.length) body.push({ line: theme.fg("dim", "  无匹配模型") });
 				}
-				lines.push(line(""), line(theme.fg("muted", rows[index][2] ?? "")),
-					line(theme.fg("dim", "↑↓ 选择   Enter 确认   Esc " + (options.root ? "关闭" : "返回"))), edge("╰","╯"));
-				return lines.map(s => truncateToWidth(s, width));
+				for (const info of options.info ?? []) {
+					for (const line of wrapPlainText(info, Math.max(1, width - 4))) body.push({ line: theme.fg("muted", "  " + line) });
+				}
+				const count = Math.max(1, Math.min(10, (tui.terminal.rows || 24) - body.length - 8));
+				const first = Math.max(0, Math.min(position - Math.floor(count / 2), list.length - count));
+				for (const i of list.slice(first, first + count)) {
+					const active = index === i;
+					const current = options.picker?.current === i;
+					const cursor = active ? theme.fg("accent", "❯") : current ? theme.fg("success", "●") : " ";
+					const value = values[i];
+					const available = Math.max(0, Math.min(width, 92) - 6);
+					const hint = options.picker ? truncateToWidth(value, Math.min(26, Math.floor(available / 3))) : value;
+					const col = options.picker ? available - visibleWidth(hint) - 1 : Math.min(14, Math.floor(available * 0.6));
+					const label = padToWidth(rows[i][0], col);
+					const styled = active ? theme.bold(theme.fg("text", label)) : theme.fg(current ? "success" : options.picker ? "text" : "muted", label);
+					const color = value === "开" ? "success" : value === "关" || (options.picker && !value.startsWith("★")) ? "dim" : "accent";
+					body.push({ line: "  " + cursor + " " + styled + " " + theme.fg(color, hint), onClick: () => select(i) });
+				}
+				if (!options.picker && rows[index]?.[2]) body.push({ line: "  " + theme.fg("dim", rows[index][2]!) });
+				const footer = searching ? "输入筛选 · ↑↓ 移动 · Enter 确认 · Esc 退出搜索"
+					: options.picker ? "↑↓/jk 移动 · / 搜索 · Enter 选择 · Esc/h 返回"
+					: options.root ? "↑↓/jk 移动 · Enter/←→ 切换 · Esc/q 关闭" : "↑↓/jk 移动 · Enter 确认 · Esc/h 返回";
+				const rendered = renderBottomPanel(width, theme, title, theme.fg("dim", badge), body, theme.fg("dim", footer));
+				hits = rendered.hits;
+				return rendered.lines;
 			},
 		};
-	}, { overlay: true, overlayOptions: { width: 64, margin: 1, anchor: "center" } });
+	});
 }
 
 function usageLines(pi: ExtensionAPI, ctx: ExtensionContext, global: ReturnType<typeof globalSettings>) {
@@ -118,38 +166,34 @@ function usageLines(pi: ExtensionAPI, ctx: ExtensionContext, global: ReturnType<
 	return lines;
 }
 
-async function chooseModel(pi: ExtensionAPI, ctx: ExtensionContext) {
-	const models = ctx.scopedModels?.length ? ctx.scopedModels.map(s => s.model) : ctx.modelRegistry.getAvailable();
-	if (!models.length) return ctx.ui.notify("没有可用模型", "warning");
-	const start = models.findIndex(m => m.id === ctx.model?.id && m.provider === ctx.model?.provider);
-	const pick = await panel(ctx, "对话模型", models.map((m, i) =>
-		[(i === start ? "✓ " : "") + (models.some(other => other.id === m.id && other.provider !== m.provider) ? m.provider + "/" : "") + m.id, number(m.contextWindow), m.provider + " · 切换对话模型会改变上下文窗口"]), { start });
-	if (!pick || pick.index === start) return;
-	try {
-		if (!await pi.setModel(models[pick.index])) ctx.ui.notify("模型切换失败，请检查可用性", "warning");
-	} catch { ctx.ui.notify("无法切换对话模型", "warning"); }
-}
-
 async function chooseSummary(ctx: ExtensionContext) {
-	const keys = Object.keys(modes) as Mode[];
-	let start = keys.indexOf(summaryMode(ctx));
+	const models = collectModelOptions(ctx);
+	const rows: Row[] = [
+		["跟随主会话", "Pi 原生"], ["跟随主会话 · 结构化", "当前思考强度"],
+		...models.slice(1).map((m): Row => {
+			const split = m.spec.indexOf("/");
+			const model = ctx.modelRegistry.find(m.spec.slice(0, split), m.spec.slice(split + 1));
+			const window = model?.contextWindow ? Math.round(model.contextWindow / 1000) + "k · " : "";
+			return [m.label, (m.isScoped ? "★ " : "") + window + resolveEffectiveThinkingLevel(model, "low")];
+		}),
+	];
+	const specs = ["native", "structured", ...models.slice(1).map(m => m.spec)];
+	const current = specs.indexOf(summaryMode(ctx));
+	let start = Math.max(0, current);
+	let query = "";
 	for (;;) {
-		const pick = await panel(ctx, "压缩模型", [
-			["跟随对话模型", "Pi 原生", "沿用当前模型和思考强度"],
-			["跟随对话模型", "结构化", "保留结论、验证结果与待办事项"],
-			["DeepSeek V4.1 Flash", "Rainyun · low", "通过 Magpie 请求 Rainyun，失败回退原生压缩"],
-		], { start, info: ["全局生效 · 不改变对话模型和长期记忆"] });
-		if (!pick) return;
+		const pick = await panel(ctx, "选择压缩模型", rows, { start, picker: { current, query } });
+		if (!pick || pick.index === current) return;
 		start = pick.index;
-		const mode = keys[start];
-		if (mode === summaryMode(ctx)) return;
-		if (mode === "deepseek") {
-			const consent = await panel(ctx, "允许发送到 Rainyun？", [["返回"], ["允许并设为全局压缩模型"]], {
-				info: ["所有使用该扩展的会话将通过 Magpie 发送", "待压缩的历史消息、工具输出和旧摘要。"],
+		query = pick.query;
+		const spec = specs[start];
+		if (start >= 2) {
+			const consent = await panel(ctx, "确认全局压缩模型", [["返回"], ["确认使用"]], {
+				info: [spec, "所有会话的待压缩历史、工具输出和旧摘要会发送给该模型，可能跨上游。失败时回退主会话模型。"],
 			});
 			if (consent?.index !== 1) continue;
 		}
-		await sync(ctx, ["--summary", mode]);
+		await sync(ctx, ["--summary", spec]);
 		return;
 	}
 }
@@ -216,12 +260,13 @@ export default function contextSettings(pi: ExtensionAPI) {
 				}
 			}
 			if (mode === "native") return;
-			const model = mode === "deepseek" ? ctx.modelRegistry.find("magpie", flash) : ctx.model;
+			const slash = mode.indexOf("/");
+			const model = slash < 0 ? ctx.model : ctx.modelRegistry.find(mode.slice(0, slash), mode.slice(slash + 1));
 			if (!model) throw new Error("unavailable");
 			route = `${model.provider}/${model.id}`;
 			const result = await compact(preparation, model, undefined, undefined,
 				[instructions, event.customInstructions].filter(Boolean).join("\n"),
-				AbortSignal.any([signal, AbortSignal.timeout(120000)]), mode === "deepseek" ? "low" : ctx.thinkingLevel,
+				AbortSignal.any([signal, AbortSignal.timeout(120000)]), slash < 0 ? ctx.thinkingLevel : resolveEffectiveThinkingLevel(model, "low"),
 				async (m, context, options) => {
 					const stream = ctx.modelRegistry.streamSimple(m, context, options);
 					const response = await stream.result();
@@ -257,8 +302,8 @@ export default function contextSettings(pi: ExtensionAPI) {
 				const keep = entry?.keepRecentTokens ?? cfg?.keepRecentTokens ?? 20000;
 				const mode = summaryMode(ctx);
 				const choice = await panel(ctx, "上下文", [
-					["对话模型", model ? modelName(model.id) : "未选择", "切换当前会话模型 · 完整列表见 /model"],
-					["压缩模型", mode === "deepseek" ? "DeepSeek Flash" : mode === "native" ? "跟随对话" : "跟随对话 · 结构化", "仅影响会话摘要 · 全局生效"],
+					["压缩模型", mode === "native" ? "跟随主会话" : mode === "structured" ? "跟随主会话 · 结构化" : mode,
+						"仅用于全局会话摘要 · 指定模型优先使用 low，失败回退原生压缩"],
 					["自动压缩", cfg?.enabled === false ? "关" : "开", "全局开关 · 重启生效，项目设置优先"],
 					["压缩预算", window ? percent + "%  /  " + number(keep) : "—", "触发比例 / 近期保留 tokens · 重启生效"],
 					["成本提示", global.notices?.compactionCosts ? "开" : "关", "显示压缩及分支摘要费用 · 重启生效"],
@@ -267,13 +312,12 @@ export default function contextSettings(pi: ExtensionAPI) {
 				], { start, root: true, info: usageLines(pi, ctx, global) });
 				if (!choice) return;
 				start = choice.index;
-				if (start === 0) await chooseModel(pi, ctx);
-				if (start === 1) await chooseSummary(ctx);
-				if (start === 2) await sync(ctx, ["--auto", cfg?.enabled === false ? "on" : "off"]);
-				if (start === 4) await sync(ctx, ["--costs", global.notices?.compactionCosts ? "off" : "on"]);
-				if (start === 5) await showHistory(ctx, last);
-				if (start === 6) await sync(ctx, [], true);
-				if (start !== 3) continue;
+				if (start === 0) await chooseSummary(ctx);
+				if (start === 1) await sync(ctx, ["--auto", cfg?.enabled === false ? "on" : "off"]);
+				if (start === 3) await sync(ctx, ["--costs", global.notices?.compactionCosts ? "off" : "on"]);
+				if (start === 4) await showHistory(ctx, last);
+				if (start === 5) await sync(ctx, [], true);
+				if (start !== 2) continue;
 				if (model?.provider !== "magpie") {
 					ctx.ui.notify("仅支持 Magpie 目录中的模型", "warning");
 					continue;

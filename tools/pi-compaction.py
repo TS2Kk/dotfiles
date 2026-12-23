@@ -163,6 +163,18 @@ def refresh(agent_dir, args):
         # pi-coding-agent also uses a settings.json.lock directory for settings writes.
         lock.mkdir(mode=0o700)
     try:
+        # A fixed summarizer may come from any registered provider, even without Magpie.
+        if args.summary and not (args.model or args.auto or args.costs):
+            settings = read_config(settings_path)
+            if settings.get("mycfgContextSummary") == args.summary:
+                print("Pi 压缩配置已是最新。")
+            elif apply:
+                settings["mycfgContextSummary"] = args.summary
+                write_settings(settings_path, settings)
+                print("已更新摘要设置。")
+            else:
+                print("预览完成。加 --apply 保存摘要设置。")
+            return
         catalog_path = agent_dir / "models.json"
         snapshot = catalog_path.stat()
         catalog = read_config(catalog_path)
@@ -207,12 +219,16 @@ def main():
     parser.add_argument("--agent-dir", type=Path, default=os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent")
     parser.add_argument("--auto", choices=("on", "off"))
     parser.add_argument("--costs", choices=("on", "off"))
-    parser.add_argument("--summary", choices=("native", "structured", "deepseek"))
+    parser.add_argument("--summary", metavar="native|structured|provider/model")
     parser.add_argument("--model")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--budget", nargs=2, type=int, metavar=("PERCENT", "KEEP"))
     group.add_argument("--reset", action="store_true")
     args = parser.parse_args()
+    if args.summary is not None and args.summary not in ("native", "structured", "deepseek"):
+        provider, _, model = args.summary.partition("/")
+        if not provider or not model or not args.summary.isprintable() or any(c.isspace() for c in args.summary):
+            parser.error("--summary requires native, structured or provider/model")
     if bool(args.model) != bool(args.budget or args.reset):
         parser.error("--model requires --budget or --reset")
     try:

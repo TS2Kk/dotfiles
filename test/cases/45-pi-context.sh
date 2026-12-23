@@ -32,11 +32,13 @@ try {
   const menu = ext.commands.get('ctx').handler;
   const model = {id:'codex/gpt-6.3-astra', provider:'magpie',contextWindow:872000,reasoning:true};
   const flash = {...model,id:'rainyun/deepseek-v4.1-flash-1214',contextWindow:1048576};
+  const extra = {...model,provider:'another',id:'team/new-model',reasoning:false};
+  const available=[flash,extra,model,extra];
   let choices = [], screens = [], editor, answer = 'summary', calls = [], notifications = [];
   const ctx = {mode:'tui',cwd:dir,hasUI:true,model,thinkingLevel:'high',getContextUsage:()=>({tokens:100000,contextWindow:872000}),
     sessionManager:{getBranch:()=>[]}, scopedModels:[{model},{model:flash}],ui:{notify:s=>notifications.push(s),setEditorComponent:f=>{editor=f},
       custom:async(factory, options)=>{
-        assert.equal(options.overlay,true);
+        assert.ok(!options?.overlay);
         const keys=choices.shift();
         assert.ok(keys, 'unexpected extra dialog');
         let completed=false, value;
@@ -45,12 +47,12 @@ try {
         for(const width of [24,42,64]) assert.ok(view.render(width).every(line=>visibleWidth(line)<=width));
         screens.push(view.render(64).join('\n'));
         terminal.rows=15;
-        assert.ok(view.render(64).length<=13);
+        assert.ok(view.render(64).length<=15);
         for(const key of keys) { view.handleInput(key); view.render(64); }
         assert.ok(completed,keys);
         return value;
       }},
-    modelRegistry:{ find:(provider,id)=>provider===flash.provider && id===flash.id ? flash : undefined,
+    modelRegistry:{getAvailable:()=>available, find:(provider,id)=>available.find(m=>m.provider===provider && m.id===id),
       streamSimple:(m,context,opts)=>{ calls.push({m,context,opts}); return {result:async()=>({stopReason:'stop',content:[{type:'text',text:answer}],usage:{totalTokens:100}})}; }} };
   await handler('session_start')({},ctx);
   assert.equal(read().compaction.modelOverrides['magpie/'+model.id].reserveTokens,392400);
@@ -59,31 +61,29 @@ try {
   assert.equal(typeof editor,'function');
   const run=async(...steps)=>{choices=steps;screens=[];await menu('',ctx);assert.deepEqual(choices,[]);};
   const esc='\x1b', enter='\r';
-  await run('j\r',esc,esc);
-  assert.match(screens[0],/对话模型/);
-  assert.match(screens[1],/DeepSeek/);
-  assert.match(screens[2],/› 压缩模型/);
-  if(process.env.PREVIEW_CTX) console.log(screens[0]);
-  result.runtime.setModel=async m=>{ctx.model=m;return true;};
-  await run(enter,'j\r',esc);
-  assert.equal(ctx.model,flash);
-  ctx.model=model;
-  await run('jjj\r',esc,esc);
-  await run('jjj\r','k\r',esc,esc,esc);
-  assert.match(screens[3],/› 恢复默认/);
-  await run('jjj\r','50\r999999\r\r','70000\r\r',esc);
-  assert.match(screens[2],/› 近期保留/);
+  await run(enter,esc,esc);
+  assert.doesNotMatch(screens[0],/对话模型|╭/);
+  assert.match(screens[1],/another\/team\/new-model/);
+  assert.equal(screens[1].match(/another\/team\/new-model/g).length,1);
+  assert.match(screens[2],/❯ 压缩模型/);
+  if(process.env.PREVIEW_CTX) console.log(screens.slice(0,2).join('\n'));
+  await run('jj\r',esc,esc);
+  await run('jj\r','k\r',esc,esc,esc);
+  assert.match(screens[3],/❯ 恢复默认/);
+  await run('jj\r','50\r999999\r\r','70000\r\r',esc);
+  assert.match(screens[2],/❯ 近期保留/);
   assert.equal(read().compaction.modelOverrides['magpie/'+model.id].reserveTokens,436000);
   const before = handler('session_before_compact');
   const event = {signal:new AbortController().signal,branchEntries:[],customInstructions:'keep-test',preparation:{firstKeptEntryId:'abc',tokensBefore:50000,
     messagesToSummarize:[{role:'user',content:'hello',timestamp:1}],turnPrefixMessages:[],isSplitTurn:false,
     fileOps:{read:new Set(['file.txt']),written:new Set(),edited:new Set()}}};
   assert.equal(await before(event,ctx),undefined);
-  await run('j\r','jj\r',esc,esc,esc);
+  await run(enter,'/rainyun\r',esc,esc,esc);
+  assert.match(screens[3],/rainyun/);
   assert.equal(read().mycfgContextSummary,undefined);
   assert.equal(calls.length,0);
-  await run('j\r','jj\r','j\r',esc);
-  assert.equal(read().mycfgContextSummary,'deepseek');
+  await run(enter,'/deepseek\r','j\r',esc);
+  assert.equal(read().mycfgContextSummary,'magpie/'+flash.id);
   const {compaction} = await before(event,ctx);
   assert.equal(compaction.firstKeptEntryId,'abc');
   assert.equal(compaction.usage.totalTokens,100);
@@ -95,7 +95,20 @@ try {
   assert.equal(calls.length,1);
   answer=''; assert.equal(await before(event,ctx),undefined);
   assert.match(notifications.at(-1),/回退/);
-  await run('j\r','k\r',esc); answer='summary';
+  answer='summary';
+  await run(enter,'/missing\r'+esc+esc,esc);
+  await run(enter,'/new-model\r','j\r',esc);
+  assert.equal(read().mycfgContextSummary,'another/team/new-model');
+  assert.ok((await before(event,ctx)).compaction);
+  assert.equal(calls.at(-1).m,extra);
+  assert.equal(calls.at(-1).opts.reasoning,undefined);
+  assert.equal(ctx.model,model);
+  available.splice(0,available.length,model,flash);
+  assert.equal(await before(event,ctx),undefined);
+  save({...read(),mycfgContextSummary:'deepseek'});
+  assert.ok((await before(event,ctx)).compaction);
+  assert.equal(calls.at(-1).m,flash);
+  await run(enter,'kk\r',esc);
   assert.ok((await before(event,ctx)).compaction);
   assert.equal(calls.at(-1).m.id,model.id);
   assert.equal(calls.at(-1).opts.reasoning,'high');
