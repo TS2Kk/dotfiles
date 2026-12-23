@@ -837,6 +837,10 @@ function discoverMagpieQuotaUrl(model: ExtensionContext["model"]): {
 	}
 }
 
+function sanitizeQuotaText(value: string, maxLength = 32): string {
+	return value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, maxLength);
+}
+
 function parseMagpieQuotaWindow(
 	bucket: { name?: unknown; used?: unknown; remaining?: unknown; resetsAt?: unknown },
 ): UsageStatusWindow | undefined {
@@ -851,7 +855,7 @@ function parseMagpieQuotaWindow(
 	if (used === undefined || remaining === undefined) return undefined;
 	const lower = rawName.toLowerCase();
 	let kind = "quota";
-	let label = rawName.slice(0, 3) || "win";
+	let label = sanitizeQuotaText(rawName.slice(0, 3), 6) || "win";
 	if (lower.includes("hour") || lower.includes("rolling")) {
 		kind = "hourly";
 		label = "5h";
@@ -861,6 +865,9 @@ function parseMagpieQuotaWindow(
 	} else if (lower.includes("month") || lower.includes("30 day")) {
 		kind = "monthly";
 		label = "1m";
+	} else if (lower.includes("day") || lower.includes("24h")) {
+		kind = "daily";
+		label = "1d";
 	}
 	return {
 		kind,
@@ -877,16 +884,26 @@ async function fetchMagpieQuotas(url: string): Promise<MagpieQuotaFetchResult | 
 		data?: Array<{
 			provider?: string;
 			kind?: string;
+			name?: string;
 			plan?: string;
+			balance?: string;
+			last?: boolean;
+			readAt?: string;
 			lastServedAt?: string;
 			windows?: Array<{ name?: unknown; used?: unknown; remaining?: unknown; resetsAt?: unknown }>;
 		}>;
 	} | undefined;
 	if (!raw || !Array.isArray(raw.data)) return undefined;
 	const accounts = raw.data;
-	const summaries: QuotaProviderSummary[] = [];
+	const summaryMap = new Map<string, QuotaProviderSummary>();
+	const addSummary = (summary: QuotaProviderSummary) => {
+		if (!summaryMap.has(summary.id)) summaryMap.set(summary.id, summary);
+	};
 	const presentIds = new Set<string>();
 	const latestServe = (timestamp?: string) => (typeof timestamp === "string" ? Date.parse(timestamp) || 0 : 0);
+	const entryTimestamp = (entry: { readAt?: string; lastServedAt?: string; last?: boolean } | undefined) =>
+		(entry?.last === true ? 1_000_000_000_000 : 0) +
+		Math.max(latestServe(entry?.readAt), latestServe(entry?.lastServedAt));
 	const codexAccount = accounts
 		.filter((entry) => entry?.provider === "codex" && entry.kind === "subscription" && entry.plan === "plus")
 		.sort((a, b) => latestServe(b.lastServedAt) - latestServe(a.lastServedAt))[0];
@@ -907,7 +924,7 @@ async function fetchMagpieQuotas(url: string): Promise<MagpieQuotaFetchResult | 
 				resetAt: parseResetAtMs(bucket.resetsAt),
 			});
 		}
-		summaries.push({
+		addSummary({
 			id: MAGPIE_CODEX_QUOTA_ID,
 			label: "GPT Plus",
 			kind: "subscription",
@@ -916,7 +933,9 @@ async function fetchMagpieQuotas(url: string): Promise<MagpieQuotaFetchResult | 
 		});
 	}
 
-	const goEntries = accounts.filter((entry) => entry?.provider === "opencode-go");
+	const goEntries = accounts
+		.filter((entry) => entry?.provider === "opencode-go")
+		.sort((a, b) => entryTimestamp(b) - entryTimestamp(a));
 	if (goEntries.length > 0) {
 		presentIds.add("opencode-go");
 		let windows: UsageStatusWindow[] = [];
@@ -928,7 +947,7 @@ async function fetchMagpieQuotas(url: string): Promise<MagpieQuotaFetchResult | 
 			if (parsed.length > windows.length) windows = parsed;
 		}
 		if (windows.length > 0) {
-			summaries.push({
+			addSummary({
 				id: "opencode-go",
 				label: "Go",
 				kind: "subscription",
@@ -937,7 +956,61 @@ async function fetchMagpieQuotas(url: string): Promise<MagpieQuotaFetchResult | 
 		}
 	}
 
-	return { summaries, presentIds: [...presentIds] };
+	// Magpie balance accounts (DeepSeek, Rainyun, ...). Prefer the last/latest entry per provider.
+	const balanceByProvider = new Map<string, { balanceText: string; label: string; score: number }>();
+	for (const entry of accounts) {
+		if (!entry || entry.kind !== "balance" || typeof entry.provider !== "string" || !entry.provider) continue;
+		if (typeof entry.balance !== "string" || !sanitizeQuotaText(entry.balance)) continue;
+		const shortLabel = providerShortLabel(entry.provider);
+		const label =
+			shortLabel !== entry.provider.slice(0, 10)
+				? shortLabel
+				: typeof entry.name === "string" && sanitizeQuotaText(entry.name)
+					? sanitizeQuotaText(entry.name)
+					: shortLabel;
+		const score = entryTimestamp(entry);
+		const previous = balanceByProvider.get(entry.provider);
+		if (!previous || score >= previous.score) {
+			balanceByProvider.set(entry.provider, {
+				balanceText: sanitizeQuotaText(entry.balance, 24),
+				label: sanitizeQuotaText(label, 24) || shortLabel,
+				score,
+			});
+		}
+	}
+	for (const [id, info] of balanceByProvider) {
+		presentIds.add(id);
+		addSummary({ id, label: info.label, kind: "balance", balanceText: info.balanceText });
+	}
+
+	// Other Magpie subscription/plan entries (e.g. Grok).
+	const otherWindows = new Map<string, { label: string; windows: UsageStatusWindow[]; score: number }>();
+	for (const entry of accounts) {
+		if (!entry || typeof entry.provider !== "string" || !entry.provider) continue;
+		if (entry.provider === "codex" || entry.provider === "opencode-go") continue;
+		if (entry.kind !== "subscription" && entry.kind !== "plan") continue;
+		if (!Array.isArray(entry.windows)) continue;
+		const parsed = entry.windows
+			.map(parseMagpieQuotaWindow)
+			.filter((window): window is UsageStatusWindow => window !== undefined);
+		if (parsed.length === 0) continue;
+		const rawLabel =
+			typeof entry.name === "string" && sanitizeQuotaText(entry.name)
+				? sanitizeQuotaText(entry.name)
+				: providerShortLabel(entry.provider);
+		const label = sanitizeQuotaText(rawLabel, 24) || providerShortLabel(entry.provider);
+		const score = entryTimestamp(entry);
+		const previous = otherWindows.get(entry.provider);
+		if (!previous || score > previous.score || (score === previous.score && parsed.length > previous.windows.length)) {
+			otherWindows.set(entry.provider, { label, windows: parsed, score });
+		}
+	}
+	for (const [id, info] of otherWindows) {
+		presentIds.add(id);
+		addSummary({ id, label: info.label, kind: "subscription", windows: info.windows });
+	}
+
+	return { summaries: [...summaryMap.values()], presentIds: [...presentIds] };
 }
 
 function providerShortLabel(providerId: string | undefined): string {
@@ -953,9 +1026,12 @@ function providerShortLabel(providerId: string | undefined): string {
 			return "Claude";
 		case "deepseek":
 			return "DeepSeek";
+		case "rainyun":
+			return "Rainyun";
 		case "kimi-coding":
 			return "Kimi";
 		case "xai":
+		case "grok":
 			return "Grok";
 		case "google":
 		case "google-gemini-cli":
@@ -1117,6 +1193,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 	let quotaInitialized = false;
 	let quotaRefreshId = 0;
 	let lastMagpieQuotaUrl: string | undefined;
+	let lastMagpieQuotaIds = new Set<string>();
 
 	// Todo state (synced from rpiv-todo branch entries & tool results)
 	let todoTasks: TodoTask[] = [];
@@ -1135,9 +1212,28 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		saveState(state);
 	}
 
+	function magpieRouteQuotaId(model: ExtensionContext["model"]): string | undefined {
+		if (model?.provider !== "magpie" || !model.id) return undefined;
+		const [route] = model.id.split("/");
+		switch (route) {
+			case "codex":
+				return magpieCodexQuotaUrl(model) ? MAGPIE_CODEX_QUOTA_ID : undefined;
+			case "opencode-go":
+				return "opencode-go";
+			case "deepseek":
+				return "deepseek";
+			case "rainyun":
+				return "rainyun";
+			case "grok":
+				return "grok";
+			default:
+				return undefined;
+		}
+	}
+
 	function activeQuotaProviderId(model = activeCtx?.model): string | undefined {
-		if (magpieCodexQuotaUrl(model)) return MAGPIE_CODEX_QUOTA_ID;
-		if (model?.provider === "magpie" && model.id.startsWith("opencode-go/")) return "opencode-go";
+		const routed = magpieRouteQuotaId(model);
+		if (routed) return routed;
 		const eventId = activeUsageEvent?.status === "ready" ? activeUsageEvent.providerId : undefined;
 		if (eventId && eventId === model?.provider) return eventId;
 		return model?.provider;
@@ -1202,10 +1298,13 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		const model = activeCtx?.model;
 		const isCurrentRefresh = () => epoch === sessionEpoch && refreshId === quotaRefreshId;
 		const fetched = new Map<string, QuotaProviderSummary>();
+		const fetchedPriority = new Map<string, number>();
 		const attempted = new Set<string>();
 		const tasks: Array<Promise<void>> = [];
-		const merge = (summary: QuotaProviderSummary) => {
+		const merge = (summary: QuotaProviderSummary, priority = 1) => {
+			if ((fetchedPriority.get(summary.id) ?? -1) > priority) return;
 			fetched.set(summary.id, summary);
+			fetchedPriority.set(summary.id, priority);
 		};
 
 		// Keep the active subscription provider's previous sample stale-capable when its live event is unavailable.
@@ -1221,6 +1320,8 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		const magpieUrl = magpieDiscovery.url;
 		let dropMagpieCache = false;
 		let magpieResult: MagpieQuotaFetchResult | undefined;
+		const previousMagpieQuotaIds = lastMagpieQuotaIds;
+		let nextMagpieQuotaIds: Set<string> | undefined;
 		if (magpieUrl) {
 			if (lastMagpieQuotaUrl && lastMagpieQuotaUrl !== magpieUrl) dropMagpieCache = true;
 			tasks.push(
@@ -1231,7 +1332,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 				}),
 			);
 		} else if (magpieDiscovery.readFailed) {
-			for (const id of [MAGPIE_CODEX_QUOTA_ID, "opencode-go"]) {
+			for (const id of lastMagpieQuotaIds) {
 				if (quotaCatalog.has(id)) attempted.add(id);
 			}
 		}
@@ -1250,7 +1351,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			attempted.add("deepseek");
 			tasks.push(
 				fetchDeepSeekSummary(dsKey).then((s) => {
-					if (s) merge(s);
+					if (s) merge(s, 2);
 				}),
 			);
 		}
@@ -1259,7 +1360,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			attempted.add("openrouter");
 			tasks.push(
 				fetchOpenRouterSummary(orKey).then((s) => {
-					if (s) merge(s);
+					if (s) merge(s, 2);
 				}),
 			);
 		}
@@ -1268,7 +1369,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			attempted.add("moonshot");
 			tasks.push(
 				fetchMoonshotSummary(msKey).then((s) => {
-					if (s) merge(s);
+					if (s) merge(s, 2);
 				}),
 			);
 		}
@@ -1279,7 +1380,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			attempted.add("opencode-go");
 			tasks.push(
 				fetchOpenCodeGoDirect(goKey).then((s) => {
-					if (s) merge(s);
+					if (s) merge(s, 2);
 				}),
 			);
 		}
@@ -1289,9 +1390,10 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 
 		if (magpieUrl) {
 			if (magpieResult) {
+				nextMagpieQuotaIds = new Set(magpieResult.presentIds);
 				for (const id of magpieResult.presentIds) attempted.add(id);
 			} else {
-				for (const id of [MAGPIE_CODEX_QUOTA_ID, "opencode-go"]) {
+				for (const id of previousMagpieQuotaIds) {
 					if (quotaCatalog.has(id)) attempted.add(id);
 				}
 			}
@@ -1304,7 +1406,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			if (fresh) {
 				next.set(id, fresh);
 			} else {
-				if (dropMagpieCache && (id === MAGPIE_CODEX_QUOTA_ID || (id === "opencode-go" && !goKey))) continue;
+				if (dropMagpieCache && previousMagpieQuotaIds.has(id) && !(id === "opencode-go" && goKey)) continue;
 				const prev = quotaCatalog.get(id);
 				if (prev) {
 					next.set(id, prev);
@@ -1338,6 +1440,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			}
 		}
 		if (magpieUrl) lastMagpieQuotaUrl = magpieUrl;
+		if (nextMagpieQuotaIds) lastMagpieQuotaIds = nextMagpieQuotaIds;
 		quotaCatalog = next;
 		quotaStale = stale;
 		quotaInitialized = true;
@@ -1934,15 +2037,20 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		});
 		const displayPct = (w: UsageStatusWindow) => Math.round(w.remainingPercent);
 		const pctRole = (usedPct: number) => (usedPct >= 90 ? "error" : usedPct >= 70 ? "warning" : "muted");
-		const summaryStyled = (prov: QuotaProviderSummary, maxWindows = 2): string => {
+		const windowUnitRank = (w: UsageStatusWindow): number => {
+			const kind = w.kind.toLowerCase();
+			const label = w.label.toLowerCase().replace(/\s+/g, "");
+			if (kind.includes("month") || label.includes("1m") || label.includes("30d")) return 4;
+			if (kind.includes("week") || label.includes("1w") || label.includes("7d")) return 3;
+			if (kind.includes("day") || label.includes("1d") || label.includes("24h")) return 2;
+			if (kind.includes("hour") || kind.includes("rolling") || label.includes("5h") || label.includes("1h")) return 1;
+			return 0;
+		};
+		const summaryStyled = (prov: QuotaProviderSummary): string => {
 			if (prov.kind === "subscription" && prov.windows && prov.windows.length > 0) {
-				return prov.windows
-					.slice(0, maxWindows)
-					.map((w) => {
-						const used = Math.round(w.usedPercent);
-						return `${theme.fg("dim", w.label)} ${theme.fg(pctRole(used), `${displayPct(w)}%`)}`;
-					})
-					.join(" ");
+				const w = [...prov.windows].sort((a, b) => windowUnitRank(b) - windowUnitRank(a))[0];
+				const used = Math.round(w.usedPercent);
+				return `${theme.fg("dim", w.label)} ${theme.fg(pctRole(used), `${displayPct(w)}%`)}`;
 			}
 			if (prov.kind === "balance" && prov.balanceText) return theme.fg("success", prov.balanceText);
 			if (prov.detailText) return theme.fg("dim", prov.detailText);
@@ -1952,11 +2060,9 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			quotaStale.has(id) ? `${theme.fg("warning", "~")}${summary}` : summary;
 		const summaryForRow = (prov: QuotaProviderSummary, leftPlain: string, reserveRight: number): string => {
 			const maxRight = innerW - visibleWidth(leftPlain) - 1 - reserveRight;
-			for (const maxWindows of [2, 1]) {
-				const summary = withStale(prov.id, summaryStyled(prov, maxWindows));
-				if (visibleWidth(summary) <= maxRight) return summary;
-			}
-			return truncateToWidth(withStale(prov.id, summaryStyled(prov, 1)), Math.max(1, maxRight), "…");
+			const summary = withStale(prov.id, summaryStyled(prov));
+			if (visibleWidth(summary) <= maxRight) return summary;
+			return truncateToWidth(summary, Math.max(1, maxRight), "…");
 		};
 
 		const narrowTitle = innerW < 18;
@@ -2534,6 +2640,8 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		quotaCatalog = new Map();
 		quotaStale = new Set();
 		quotaInitialized = false;
+		lastMagpieQuotaUrl = undefined;
+		lastMagpieQuotaIds = new Set();
 		quotaExpandedState.clear();
 		quotaMenuOpen = false;
 		attachProbe(ctx);
@@ -2600,6 +2708,8 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		quotaCatalog = new Map();
 		quotaStale = new Set();
 		quotaInitialized = false;
+		lastMagpieQuotaUrl = undefined;
+		lastMagpieQuotaIds = new Set();
 		quotaExpandedState.clear();
 		quotaMenuOpen = false;
 		restoreLayout();

@@ -91,9 +91,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not (agent / "settings.json.lock").exists()
 
 seed = json.loads((root / "pi/settings.json").read_text())
-for model, reserve in [("magpie/codex/gpt-6.2-sol", 200000), ("openai-codex/gpt-6.2-sol", 200000),
-                       ("magpie/codex/gpt-6.3-astra", 108800)]:
+for model, reserve in [("magpie/codex/gpt-6.2-sol", 200000), ("magpie/codex/gpt-6.3-astra", 108800)]:
     assert seed["compaction"]["modelOverrides"][model]["reserveTokens"] == reserve
+assert all(k.startswith("magpie/") for k in seed["compaction"]["modelOverrides"])
+assert all(m.startswith("magpie/") for m in seed["enabledModels"])
 PY
 pass 'Pi 压缩同步：预览、原子合并、模型退役、手动覆盖与原生选模写入'
 
