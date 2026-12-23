@@ -131,6 +131,11 @@ interface QuotaProviderSummary {
 	detailText?: string;
 }
 
+interface MagpieQuotaFetchResult {
+	summaries: QuotaProviderSummary[];
+	presentIds: string[];
+}
+
 interface TodoTask {
 	id: number;
 	subject: string;
@@ -733,43 +738,64 @@ async function fetchMoonshotSummary(apiKey: string): Promise<QuotaProviderSummar
 	};
 }
 
+function parseResetAtMs(value: unknown): number | undefined {
+	if (typeof value === "string") {
+		const ms = Date.parse(value);
+		return Number.isNaN(ms) ? undefined : ms;
+	}
+	if (typeof value === "number" && Number.isFinite(value)) {
+		return value > 1e12 ? value : value * 1000;
+	}
+	return undefined;
+}
+
 async function fetchOpenCodeGoDirect(apiKey: string): Promise<QuotaProviderSummary | undefined> {
 	const raw = (await fetchJsonWithTimeout("https://opencode.ai/zen/go/v1/usage", {
 		Authorization: `Bearer ${apiKey}`,
 		Accept: "application/json",
 	})) as Record<string, unknown> | undefined;
 	if (!raw) return undefined;
+	const usage =
+		raw.usage && typeof raw.usage === "object" && !Array.isArray(raw.usage)
+			? (raw.usage as Record<string, unknown>)
+			: raw;
 
 	const windows: UsageStatusWindow[] = [];
 	const now = Date.now();
-	const specs: Array<{ key: string; label: string; kind: string }> = [
-		{ key: "fiveHour", label: "5h", kind: "hourly" },
-		{ key: "weekly", label: "1w", kind: "weekly" },
-		{ key: "monthly", label: "1m", kind: "monthly" },
+	const specs: Array<{ keys: string[]; label: string; kind: string }> = [
+		{ keys: ["rolling", "fiveHour"], label: "5h", kind: "hourly" },
+		{ keys: ["weekly"], label: "1w", kind: "weekly" },
+		{ keys: ["monthly"], label: "1m", kind: "monthly" },
 	];
 	for (const s of specs) {
-		const bucket = raw[s.key] as Record<string, unknown> | undefined;
+		const bucket = s.keys
+			.map((key) => usage[key])
+			.find((value): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value));
 		if (!bucket) continue;
+		if (typeof bucket.status === "string" && bucket.status !== "ok" && bucket.status !== "rate-limited") continue;
 		const used =
 			typeof bucket.percent === "number"
 				? bucket.percent
 				: typeof bucket.usedPercent === "number"
 					? bucket.usedPercent
 					: undefined;
-		if (used === undefined) continue;
-		const resetSec =
-			typeof bucket.resetInSec === "number"
-				? bucket.resetInSec
-				: typeof bucket.resetsAt === "number"
-					? Math.max(0, bucket.resetsAt - Math.floor(now / 1000))
-					: undefined;
+		if (used === undefined || !Number.isFinite(used)) continue;
+		const clampedUsed = clamp(used, 0, 100);
+		const resetAt = parseResetAtMs(bucket.resetsAt);
+		const resetSec = typeof bucket.resetInSec === "number" ? Math.max(0, bucket.resetInSec) : undefined;
 		windows.push({
 			kind: s.kind,
 			label: s.label,
-			usedPercent: used,
-			remainingPercent: Math.max(0, 100 - used),
-			displayPercent: used,
-			resetCountdown: resetSec !== undefined ? formatCountdownMs(resetSec * 1000) : undefined,
+			usedPercent: clampedUsed,
+			remainingPercent: 100 - clampedUsed,
+			displayPercent: clampedUsed,
+			resetAt,
+			resetCountdown:
+				resetAt !== undefined
+					? formatCountdownMs(resetAt - now)
+					: resetSec !== undefined
+						? formatCountdownMs(resetSec * 1000)
+						: undefined,
 		});
 	}
 	if (windows.length === 0) return undefined;
@@ -811,45 +837,107 @@ function discoverMagpieQuotaUrl(model: ExtensionContext["model"]): {
 	}
 }
 
-async function fetchMagpieCodexQuota(url: string): Promise<QuotaProviderSummary | undefined> {
+function parseMagpieQuotaWindow(
+	bucket: { name?: unknown; used?: unknown; remaining?: unknown; resetsAt?: unknown },
+): UsageStatusWindow | undefined {
+	const rawName = typeof bucket.name === "string" ? bucket.name : "";
+	const usedRaw = typeof bucket.used === "number" && Number.isFinite(bucket.used) ? clamp(bucket.used, 0, 100) : undefined;
+	const remainingRaw =
+		typeof bucket.remaining === "number" && Number.isFinite(bucket.remaining)
+			? clamp(bucket.remaining, 0, 100)
+			: undefined;
+	const used = usedRaw ?? (remainingRaw !== undefined ? 100 - remainingRaw : undefined);
+	const remaining = remainingRaw ?? (usedRaw !== undefined ? 100 - usedRaw : undefined);
+	if (used === undefined || remaining === undefined) return undefined;
+	const lower = rawName.toLowerCase();
+	let kind = "quota";
+	let label = rawName.slice(0, 3) || "win";
+	if (lower.includes("hour") || lower.includes("rolling")) {
+		kind = "hourly";
+		label = "5h";
+	} else if (lower.includes("week") || lower.includes("7 day")) {
+		kind = "weekly";
+		label = "1w";
+	} else if (lower.includes("month") || lower.includes("30 day")) {
+		kind = "monthly";
+		label = "1m";
+	}
+	return {
+		kind,
+		label,
+		usedPercent: used,
+		remainingPercent: remaining,
+		displayPercent: used,
+		resetAt: parseResetAtMs(bucket.resetsAt),
+	};
+}
+
+async function fetchMagpieQuotas(url: string): Promise<MagpieQuotaFetchResult | undefined> {
 	const raw = (await fetchJsonWithTimeout(url, { Accept: "application/json" }, "error")) as {
 		data?: Array<{
 			provider?: string;
 			kind?: string;
 			plan?: string;
 			lastServedAt?: string;
-			windows?: Array<{ name?: string; remaining?: number; resetsAt?: string }>;
+			windows?: Array<{ name?: unknown; used?: unknown; remaining?: unknown; resetsAt?: unknown }>;
 		}>;
 	} | undefined;
 	if (!raw || !Array.isArray(raw.data)) return undefined;
 	const accounts = raw.data;
-	const latestServe = (timestamp?: string) => typeof timestamp === "string" ? Date.parse(timestamp) || 0 : 0;
-	const account = accounts
+	const summaries: QuotaProviderSummary[] = [];
+	const presentIds = new Set<string>();
+	const latestServe = (timestamp?: string) => (typeof timestamp === "string" ? Date.parse(timestamp) || 0 : 0);
+	const codexAccount = accounts
 		.filter((entry) => entry?.provider === "codex" && entry.kind === "subscription" && entry.plan === "plus")
 		.sort((a, b) => latestServe(b.lastServedAt) - latestServe(a.lastServedAt))[0];
-
-	const windows: UsageStatusWindow[] = [];
-	const buckets = Array.isArray(account?.windows) ? account.windows : [];
-	for (const [name, label, kind] of [["5 hours", "5h", "hourly"], ["7 days", "7d", "weekly"]]) {
-		const bucket = buckets.find((window) => window?.name === name);
-		if (typeof bucket?.remaining !== "number" || !Number.isFinite(bucket.remaining)) continue;
-		const remaining = clamp(bucket.remaining, 0, 100);
-		windows.push({
-			kind,
-			label,
-			usedPercent: 100 - remaining,
-			remainingPercent: remaining,
-			displayPercent: remaining,
-			resetAt: typeof bucket.resetsAt === "string" ? Date.parse(bucket.resetsAt) : undefined,
+	if (codexAccount) {
+		presentIds.add(MAGPIE_CODEX_QUOTA_ID);
+		const windows: UsageStatusWindow[] = [];
+		const buckets = Array.isArray(codexAccount.windows) ? codexAccount.windows : [];
+		for (const [name, label, kind] of [["5 hours", "5h", "hourly"], ["7 days", "7d", "weekly"]]) {
+			const bucket = buckets.find((window) => window?.name === name);
+			if (typeof bucket?.remaining !== "number" || !Number.isFinite(bucket.remaining)) continue;
+			const remaining = clamp(bucket.remaining, 0, 100);
+			windows.push({
+				kind,
+				label,
+				usedPercent: 100 - remaining,
+				remainingPercent: remaining,
+				displayPercent: remaining,
+				resetAt: parseResetAtMs(bucket.resetsAt),
+			});
+		}
+		summaries.push({
+			id: MAGPIE_CODEX_QUOTA_ID,
+			label: "GPT Plus",
+			kind: "subscription",
+			windows,
+			detailText: windows.length === 0 ? "No data" : undefined,
 		});
 	}
-	return {
-		id: MAGPIE_CODEX_QUOTA_ID,
-		label: "GPT Plus",
-		kind: "subscription",
-		windows,
-		detailText: windows.length === 0 ? "No data" : undefined,
-	};
+
+	const goEntries = accounts.filter((entry) => entry?.provider === "opencode-go");
+	if (goEntries.length > 0) {
+		presentIds.add("opencode-go");
+		let windows: UsageStatusWindow[] = [];
+		for (const entry of goEntries) {
+			if (!Array.isArray(entry.windows)) continue;
+			const parsed = entry.windows
+				.map(parseMagpieQuotaWindow)
+				.filter((window): window is UsageStatusWindow => window !== undefined);
+			if (parsed.length > windows.length) windows = parsed;
+		}
+		if (windows.length > 0) {
+			summaries.push({
+				id: "opencode-go",
+				label: "Go",
+				kind: "subscription",
+				windows,
+			});
+		}
+	}
+
+	return { summaries, presentIds: [...presentIds] };
 }
 
 function providerShortLabel(providerId: string | undefined): string {
@@ -1128,20 +1216,24 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 				: undefined;
 		if (previousActiveSub) attempted.add(previousActiveSub.id);
 
-		// 1. Magpie GPT Plus quota (always queried via loopback quota endpoint)
+		// 1. Magpie quota endpoint (GPT Plus and OpenCode Go plan)
 		const magpieDiscovery = discoverMagpieQuotaUrl(model);
 		const magpieUrl = magpieDiscovery.url;
 		let dropMagpieCache = false;
+		let magpieResult: MagpieQuotaFetchResult | undefined;
 		if (magpieUrl) {
 			if (lastMagpieQuotaUrl && lastMagpieQuotaUrl !== magpieUrl) dropMagpieCache = true;
-			attempted.add(MAGPIE_CODEX_QUOTA_ID);
 			tasks.push(
-				fetchMagpieCodexQuota(magpieUrl).then((summary) => {
-					if (summary) merge(summary);
+				fetchMagpieQuotas(magpieUrl).then((result) => {
+					if (!result) return;
+					magpieResult = result;
+					for (const summary of result.summaries) merge(summary);
 				}),
 			);
-		} else if (magpieDiscovery.readFailed && quotaCatalog.has(MAGPIE_CODEX_QUOTA_ID)) {
-			attempted.add(MAGPIE_CODEX_QUOTA_ID);
+		} else if (magpieDiscovery.readFailed) {
+			for (const id of [MAGPIE_CODEX_QUOTA_ID, "opencode-go"]) {
+				if (quotaCatalog.has(id)) attempted.add(id);
+			}
 		}
 
 		const authState = loadAuthState();
@@ -1195,6 +1287,16 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		await Promise.allSettled(tasks);
 		if (!isCurrentRefresh()) return;
 
+		if (magpieUrl) {
+			if (magpieResult) {
+				for (const id of magpieResult.presentIds) attempted.add(id);
+			} else {
+				for (const id of [MAGPIE_CODEX_QUOTA_ID, "opencode-go"]) {
+					if (quotaCatalog.has(id)) attempted.add(id);
+				}
+			}
+		}
+
 		const next = new Map<string, QuotaProviderSummary>();
 		const stale = new Set<string>();
 		for (const id of attempted) {
@@ -1202,7 +1304,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			if (fresh) {
 				next.set(id, fresh);
 			} else {
-				if (id === MAGPIE_CODEX_QUOTA_ID && dropMagpieCache) continue;
+				if (dropMagpieCache && (id === MAGPIE_CODEX_QUOTA_ID || (id === "opencode-go" && !goKey))) continue;
 				const prev = quotaCatalog.get(id);
 				if (prev) {
 					next.set(id, prev);
