@@ -158,3 +158,39 @@ pass '普通目录保留用户文件且 mirror 目录清理残留文件'
 grep -q '^extra .*userdir/' "$tmp/dir-sync.log" || fail 'check-sync 输出 extra 状态'
 grep -q '实机额外 1' "$tmp/dir-sync.log" || fail 'check-sync 汇总统计实机额外文件'
 pass 'check-sync 正确区分普通目录 extra 文件'
+
+# UI 更新只在临时 HOME 的伪终端中测试，不调用真实 Pi。
+require_command script
+mkdir -p "$repo/pi/extensions" "$HOME/.pi/agent/extensions"
+ui=pi/extensions/nvim-sidebar.ts
+live="$HOME/.pi/agent/extensions/nvim-sidebar.ts"
+printf '%s\t%s\tuser\tUI\n' "$ui" '~/.pi/agent/extensions/nvim-sidebar.ts' > "$repo/MANIFEST.tsv"
+printf 'source file\t~/.unrelated\tuser\tother\n' >> "$repo/MANIFEST.tsv"
+printf 'before\n' > "$live"
+printf 'after\n' > "$repo/$ui"
+run --pi-ui=nvim-sidebar > "$tmp/preview"
+grep -q '^+after' "$tmp/preview" || fail 'UI 预览应展示差异'
+for arg in --pi --restore-state --pi-ui=codex-sandbox --pi-ui=boxed-editor; do
+  if run --pi-ui=nvim-sidebar "$arg" >/dev/null 2>&1; then fail "UI 拒绝混用 $arg"; fi
+done
+if run --pi-ui=nvim-sidebar --apply <<<nvim-sidebar >/dev/null 2>&1; then fail 'UI 拒绝非终端确认'; fi
+ui_prompt() {
+  (cd "$repo" && timeout 8 script -qec './install.sh --pi-ui=nvim-sidebar --apply' /dev/null <<<"$1")
+}
+if ui_prompt no >/dev/null; then fail 'UI 取消应退出'; fi
+grep -qx before "$live" || fail '预览和取消保留原文件'
+pass 'UI 拒绝混用参数、非终端与错误确认'
+ui_prompt nvim-sidebar > "$tmp/approved" || fail 'UI 终端确认更新'
+cmp -s "$repo/$ui" "$live" && [[ ! -e "$HOME/.unrelated" ]] || fail '仅同步选中的 UI 文件'
+run --pi-ui=nvim-sidebar --apply | grep -q '^same ' || fail 'UI 重复执行幂等'
+pass 'UI 单文件更新、隔离及幂等'
+printf '\033[2J\n' > "$repo/$ui"
+if run --pi-ui=nvim-sidebar >/dev/null 2>&1; then fail 'UI 拒绝终端控制字符'; fi
+printf 'valid\n' > "$repo/$ui"
+mv "$live" "$live.old"
+ln -s "$live.old" "$live"
+if run --pi-ui=nvim-sidebar >/dev/null 2>&1; then fail 'UI 拒绝链接'; fi
+mv -fT "$live.old" "$live"
+printf '%s\t%s\tuser\tUI\n' "$ui" '~/.other' > "$repo/MANIFEST.tsv"
+if run --pi-ui=nvim-sidebar >/dev/null 2>&1; then fail 'UI 拒绝错误映射'; fi
+pass 'UI 拒绝控制字符、链接及错误映射'

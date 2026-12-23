@@ -181,6 +181,14 @@ greetd 的两个文件（`/etc/greetd/config.toml`、`/etc/pam.d/greetd`）装�
 
 ## Pi Agent
 
+### 单独更新 Pi 界面扩展
+
+在可信的本地 checkout 中，用个人终端执行 `./install.sh --pi-ui=nvim-sidebar --apply`。脚本先显示实机与仓库的差异，输入 `nvim-sidebar` 确认，其他输入取消。去掉 `--apply` 可只预览。也支持 `boxed-editor`、`hermes-header` 和 `turn-metrics`，每次选一个。更新前仍需审查和测试，界面扩展也能执行代码。
+
+此模式要求清单映射与既有普通文件匹配，拒绝符号链接，使用确认时的快照原子替换为 0644 并逐字节校验。它不运行全量安装、压缩同步或收尾任务。更新后重启 Pi。终端确认用于防误操作，不能验证操作者身份，也不会赋予 Agent 额外权限。
+
+### 同步全部 Pi 文件
+
 只同步 Pi 时运行 `./install.sh --apply --pi`。该命令会同步 Pi 文件，并根据本机 Magpie 模型目录刷新约 60% 的上下文自动压缩阈值。普通安装只在缺失时初始化 `~/.pi/agent/models.json`，之后 Magpie 管理本机模型目录；`--restore-state` 会重置已有的模型目录和 Pi 运行设置，日常同步用普通 `--apply`。
 
 压缩同步使用仓库内部的 `tools/pi-compaction.py`（不是用户命令），把 Magpie 对话模型的 `contextWindow` 转为 Pi 原生 `compaction.modelOverrides`，`mycfgCompactionGenerated` 记录自动管理的条目。手动修改过的模型覆盖会保留，直连模型覆盖可在 `settings.json` 中维护。Magpie 更新模型目录后重新运行 `./install.sh --apply --pi`，再重启 Pi 让窗口和阈值一起生效。新会话快捷键是 `Alt+Shift+N`。普通选模和轮换会记住全局默认模型，轮换范围可用 `/scoped-models` 管理；启用轮换范围时，新会话会在范围内选取默认模型。

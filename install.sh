@@ -12,12 +12,16 @@ MANIFEST="$REPO/MANIFEST.tsv"
 APPLY=0
 RESTORE_STATE=0
 PI_ONLY=0
+PI_UI=
 for arg in "$@"; do
   case "$arg" in
     --apply) [[ "$APPLY" -eq 0 ]] || exit 2; APPLY=1 ;;
     --restore-state) [[ "$RESTORE_STATE" -eq 0 ]] || exit 2; RESTORE_STATE=1 ;;
     --pi) [[ "$PI_ONLY" -eq 0 ]] || exit 2; PI_ONLY=1 ;;
-    *) echo '用法：install.sh [--apply] [--restore-state] [--pi]' >&2; exit 2 ;;
+    --pi-ui=nvim-sidebar|--pi-ui=boxed-editor|--pi-ui=hermes-header|--pi-ui=turn-metrics)
+      [[ -z "$PI_UI" ]] || exit 2
+      PI_UI=${arg#*=} ;;
+    *) echo '用法：install.sh [--apply] [--restore-state] [--pi] 或 install.sh [--apply] --pi-ui={nvim-sidebar,boxed-editor,hermes-header,turn-metrics}' >&2; exit 2 ;;
   esac
 done
 
@@ -81,6 +85,69 @@ install_file_atomic() {
   fi
   echo "copy  $rel_src  ->  $dst_path"
 }
+
+# 独立终端入口，只更新一个已有 UI 文件，跳过全量安装和所有收尾操作。
+if [[ -n "$PI_UI" ]]; then
+  [[ $PI_ONLY == 0 && $RESTORE_STATE == 0 ]] || exit 2
+  rel="pi/extensions/$PI_UI.ts"
+  target="~/.pi/agent/extensions/$PI_UI.ts"
+  matches=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ $line == "$rel"$'\t'* ]] || continue
+    if ! manifest_parse_line "$line" || [[ $MANIFEST_DST != "$target" || $MANIFEST_MODE != user || -n $MANIFEST_EXTRA ]]; then
+      echo 'UI 清单映射不符合预期' >&2
+      exit 1
+    fi
+    ((matches+=1))
+  done < "$MANIFEST"
+  [[ $matches == 1 ]] || { echo 'UI 清单条目缺失或重复' >&2; exit 1; }
+  src="$REPO/$rel"
+  dst=$(manifest_expand_dst "$target")
+  check_ui_files() {
+    local file
+    for file in "$src" "$dst"; do
+      [[ -f $file && $(realpath -e -- "$file") == "$file" ]] || {
+        echo '仅支持已有普通文件，拒绝符号链接或重定向目录' >&2
+        return 1
+      }
+    done
+  }
+  check_ui_files
+  snapshot=$(mktemp -d)
+  trap 'rm -rf -- "$snapshot"' EXIT
+  cp -- "$src" "$snapshot/new"
+  cp -- "$dst" "$snapshot/old"
+  chmod 644 "$snapshot/new"
+  if cmp -s "$snapshot/old" "$snapshot/new"; then
+    echo "same  $rel"
+    exit 0
+  fi
+  # 审阅内容必须能安全、完整地显示在终端上。
+  python3 - "$snapshot/old" "$snapshot/new" <<'PY'
+from pathlib import Path
+import sys, unicodedata
+for path in sys.argv[1:]:
+    text = Path(path).read_bytes().decode('utf-8')
+    if any(c not in '\n\t' and unicodedata.category(c) in ('Cc', 'Cf') for c in text):
+        sys.exit('文件含控制字符或隐藏格式字符，取消终端预览')
+PY
+  rc=0
+  diff -u --label "$target" --label "$rel" "$snapshot/old" "$snapshot/new" || rc=$?
+  [[ $rc == 1 ]] || exit 1
+  [[ $APPLY == 1 ]] || exit 0
+  [[ -t 0 && -t 1 ]] || { echo '请在个人终端查看差异并确认' >&2; exit 1; }
+  read -r -p "仅更新 $target (0644)，输入 $PI_UI 确认：" answer
+  [[ $answer == "$PI_UI" ]] || { echo '已取消' >&2; exit 1; }
+  check_ui_files
+  if ! cmp -s "$snapshot/old" "$dst" || ! cmp -s "$snapshot/new" "$src"; then
+    echo '确认期间文件已变化，请重新查看差异' >&2
+    exit 1
+  fi
+  install_file_atomic "$snapshot/new" "$dst" "$rel"
+  cmp -s "$snapshot/new" "$dst" || { echo '部署校验失败' >&2; exit 1; }
+  echo '校验通过，请重启 Pi。'
+  exit 0
+fi
 
 while IFS= read -r line || [[ -n "$line" ]]; do
   parse_rc=0
