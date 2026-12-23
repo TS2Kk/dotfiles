@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Refresh native Pi compaction overrides from the local Magpie model catalog."""
+"""Refresh native Pi compaction overrides from the local Magpie model catalog.
+
+Invoked by `install.sh --apply --pi`; can also be run manually to preview changes.
+"""
 
 import argparse
 import json
@@ -143,7 +146,7 @@ def refresh(agent_dir, apply):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="按 Magpie 模型目录生成 Pi 约 60% 的上下文压缩阈值")
+    parser = argparse.ArgumentParser(description="生成 Pi 约 60% 的上下文压缩覆盖（install.sh --apply --pi 内部使用）")
     parser.add_argument("--apply", action="store_true", help="写入 settings.json，默认只预览")
     parser.add_argument("--agent-dir", type=Path, default=os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent")
     args = parser.parse_args()

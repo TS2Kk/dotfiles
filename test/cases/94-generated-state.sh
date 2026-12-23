@@ -2,13 +2,14 @@
 set -euo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../lib/base-test.sh"
 
-for cmd in mktemp cmp grep; do require_command "$cmd"; done
+for cmd in mktemp cmp grep python3; do require_command "$cmd"; done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 repo="$tmp/repo with spaces"
 mkdir -p "$repo"/{autostart,hypr,alacritty/themes,kitty/themes,pi,tool,tools/lib} "$tmp/home dir" "$tmp/work"
 cp -- "$ROOT/install.sh" "$repo/install.sh"
 cp -- "$ROOT/tools/check-sync.sh" "$repo/tools/check-sync.sh"
+cp -- "$ROOT/tools/pi-compaction.py" "$repo/tools/pi-compaction.py"
 cp -- "$ROOT/tools/lib/manifest.sh" "$repo/tools/lib/manifest.sh"
 cp -- "$ROOT/autostart/com.pylogmon.Manggo.desktop" "$repo/autostart/"
 cp -- "$ROOT/hypr/noctalia.lua" "$repo/hypr/"
@@ -16,7 +17,9 @@ cp -- "$ROOT/alacritty/alacritty.toml" "$repo/alacritty/"
 cp -- "$ROOT/alacritty/themes/noctalia.toml" "$repo/alacritty/themes/"
 cp -- "$ROOT/kitty/kitty.conf" "$repo/kitty/"
 cp -- "$ROOT/kitty/themes/noctalia.conf" "$repo/kitty/themes/"
-cp -- "$ROOT/pi/models.json" "$repo/pi/"
+cp -- "$ROOT/pi/settings.json" "$repo/pi/"
+printf '%s\n' '{"providers":{"magpie":{"models":[{"id":"custom","contextWindow":500000}]}}}' > "$tmp/generated-models.json"
+cp -- "$tmp/generated-models.json" "$repo/pi/models.json"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/tool/mycfg-post"
 printf '#!/usr/bin/env bash\nexit 3\n' > "$repo/tool/mycfg-migrate"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/tool/mycfg-pkgs"
@@ -29,7 +32,7 @@ alacritty/themes/noctalia.toml	~/.config/alacritty/themes/noctalia.toml	user	gen
 kitty/kitty.conf	~/.config/kitty/kitty.conf	user	kitty config
 kitty/themes/noctalia.conf	~/.config/kitty/themes/noctalia.conf	user	generated kitty theme	state
 EOF
-awk -F '\t' '$1 == "pi/models.json" { print }' "$ROOT/MANIFEST.tsv" >> "$repo/MANIFEST.tsv"
+awk -F '\t' '$1 == "pi/models.json" || $1 == "pi/settings.json" { print }' "$ROOT/MANIFEST.tsv" >> "$repo/MANIFEST.tsv"
 
 awk -F '\t' '
   $1 == "hypr/noctalia.lua" { hypr = $5 }
@@ -53,6 +56,7 @@ alacritty_theme="$HOME/.config/alacritty/themes/noctalia.toml"
 kitty_config="$HOME/.config/kitty/kitty.conf"
 kitty_theme="$HOME/.config/kitty/themes/noctalia.conf"
 pi_models="$HOME/.pi/agent/models.json"
+pi_settings="$HOME/.pi/agent/settings.json"
 
 run > "$tmp/plan.log" || fail '首次计划成功'
 [[ -z "$(find "$HOME" -mindepth 1 -print -quit)" ]] || fail '计划模式不写入 HOME'
@@ -61,9 +65,12 @@ pass '计划模式不写生成主题或自启种子'
 
 run --apply --pi > "$tmp/pi.log" || fail 'Pi 定向安装成功'
 cmp -s "$repo/pi/models.json" "$pi_models" || fail 'Pi 定向安装初始化 Pi 模型目录'
+[[ ! -e "$HOME/.local/bin/mycfg-pi-compaction" ]] || fail 'Pi 定向安装不再部署独立压缩命令'
+python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); c=s["compaction"]["modelOverrides"]["magpie/custom"]; assert c["reserveTokens"]==200000 and c["keepRecentTokens"]==50000' "$pi_settings" ||
+  fail 'Pi 定向安装自动刷新 60% 压缩阈值'
 [[ ! -e "$autostart" && ! -e "$kitty_config" ]] || fail 'Pi 定向安装保留其他应用配置'
 ! grep -q 'MIME defaults\|工作区绑定\|绑定  ' "$tmp/pi.log" || fail 'Pi 定向安装跳过全局安装步骤'
-pass 'Pi 定向安装初始化配置并跳过其他应用和安装后步骤'
+pass 'Pi 定向安装初始化配置、自动刷新压缩阈值并跳过其他应用和安装后步骤'
 
 run --apply > "$tmp/first.log" || fail '首次安装成功'
 grep -q '^Exec="/usr/bin/manggo" --mygo-opened-at-login$' "$autostart" ||
@@ -90,7 +97,6 @@ Terminal=false
 X-GNOME-Autostart-enabled=false
 EOF
 printf 'user edited alacritty\n' > "$alacritty_config"
-printf '%s\n' '{"providers":{"magpie":{"models":[{"id":"custom","contextWindow":500000}]}}}' > "$tmp/generated-models.json"
 cp -- "$tmp/generated-models.json" "$pi_models"
 run --apply > "$tmp/second.log" || fail '重复安装成功'
 cmp -s <(printf -- '-- custom theme\n') "$hypr_theme" || fail '普通重装保留已有 Hyprland 主题'

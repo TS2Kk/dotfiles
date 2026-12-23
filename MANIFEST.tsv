@@ -118,7 +118,6 @@ local/completions/_ctfrun	~/.oh-my-zsh/custom/completions/_ctfrun	user	ctfrun/ct
 local/bin/hmcl-bin	~/.local/bin/hmcl-bin	user	HMCL 的 java/xwayland 包装
 local/bin/mailsend	~/.local/bin/mailsend	user	命令行发信：复用 Thunderbird 凭据（password / Gmail XOAUTH2），不落明文密码
 local/bin/mycfg-desktop	~/.local/bin/mycfg-desktop	user	桌面管理命令入口（Hyprland 显示档位、Portal 只读检查、默认应用与维护）
-local/bin/mycfg-pi-compaction	~/.local/bin/mycfg-pi-compaction	user	按本机 Magpie 模型窗口同步 Pi 自动压缩阈值
 local/lib/mycfg-desktop/	~/.local/lib/mycfg-desktop/	user	Hyprland 显示档位、Portal 检查、默认应用与维护检查实现	mirror
 local/bin/pi-telegram-daemon	~/.local/bin/pi-telegram-daemon	user	Pi Telegram 无头守护启动器（共享 auth/models/memory 软链与 RPC 保活）
 micmute-led/micmute-led-sync.sh	~/.local/bin/micmute-led-sync.sh	user	麦克风静音 LED 同步脚本

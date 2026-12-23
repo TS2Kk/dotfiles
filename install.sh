@@ -97,7 +97,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   extra="$MANIFEST_EXTRA"
   if [[ "$PI_ONLY" -eq 1 ]]; then
     case "$src" in
-      pi/*|local/bin/mycfg-pi-compaction) ;;
+      pi/*) ;;
       *) continue ;;
     esac
   fi
@@ -182,7 +182,16 @@ if [[ "${#state_policy_drifts[@]}" -gt 0 ]]; then
   echo "请用 diff -u 核对并按需定向合并，或确认后运行 install.sh --apply --restore-state。"
 fi
 
-if [[ "$PI_ONLY" -eq 1 ]]; then exit 0; fi
+if [[ "$PI_ONLY" -eq 1 ]]; then
+  if [[ "$APPLY" -eq 1 ]]; then
+    echo
+    if ! python3 -B "$REPO/tools/pi-compaction.py" --agent-dir "$HOME/.pi/agent" --apply; then
+      echo "Pi 文件已同步，但压缩阈值刷新失败；检查上面的错误后重试 $0 --apply --pi。" >&2
+      exit 1
+    fi
+  fi
+  exit 0
+fi
 
 # 首次安装只补齐缺失的 MIME 键；已有用户选择和其他 MIME 组保持原样。
 mime_helper="$REPO/local/bin/mycfg-desktop"

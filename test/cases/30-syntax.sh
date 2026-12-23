@@ -33,7 +33,7 @@ for file in "$ROOT"/tool/mycfg-* "$ROOT"/local/bin/*; do
       ;;
   esac
 done
-for file in "$ROOT"/local/lib/mycfg-desktop/*.py "$ROOT"/local/lib/ctfrun/*.py "$ROOT"/kitty/smart_paste.py; do
+for file in "$ROOT"/local/lib/mycfg-desktop/*.py "$ROOT"/local/lib/ctfrun/*.py "$ROOT"/kitty/smart_paste.py "$ROOT"/tools/*.py; do
   [[ -f "$file" ]] || continue
   python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$file" ||
     fail 'python 语法' "${file#"$ROOT"/}"

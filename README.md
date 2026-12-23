@@ -181,16 +181,9 @@ greetd 的两个文件（`/etc/greetd/config.toml`、`/etc/pam.d/greetd`）装�
 
 ## Pi Agent
 
-只同步 Pi 时运行 `./install.sh --apply --pi`。普通安装只在缺失时初始化 `~/.pi/agent/models.json`。之后 Magpie 管理本机模型目录。`--restore-state` 会重置已有的模型目录和 Pi 运行设置，日常同步用普通 `--apply`。
+只同步 Pi 时运行 `./install.sh --apply --pi`。该命令会同步 Pi 文件，并根据本机 Magpie 模型目录刷新约 60% 的上下文自动压缩阈值。普通安装只在缺失时初始化 `~/.pi/agent/models.json`，之后 Magpie 管理本机模型目录；`--restore-state` 会重置已有的模型目录和 Pi 运行设置，日常同步用普通 `--apply`。
 
-Magpie 刷新 Pi 模型目录后，用下列命令预览并更新约 60% 的上下文自动压缩阈值。
-
-```shell
-mycfg-pi-compaction
-mycfg-pi-compaction --apply
-```
-
-命令根据本机目录中的 Magpie 对话模型窗口生成 Pi 原生 `compaction.modelOverrides`。`mycfgCompactionGenerated` 记录命令管理的条目。手动修改其中某个模型的 `compaction.modelOverrides` 后，命令会保留该覆盖。直连模型的覆盖可在 `settings.json` 中单独维护。模型目录变化后请重启 Pi，让会话一并更新模型窗口和阈值。新会话快捷键是 `Alt+Shift+N`。普通选模和轮换会记住全局默认模型，轮换范围可用 `/scoped-models` 管理。启用轮换范围时，新会话会在范围内选取默认模型。
+压缩同步使用仓库内部的 `tools/pi-compaction.py`（不是用户命令），把 Magpie 对话模型的 `contextWindow` 转为 Pi 原生 `compaction.modelOverrides`，`mycfgCompactionGenerated` 记录自动管理的条目。手动修改过的模型覆盖会保留，直连模型覆盖可在 `settings.json` 中维护。Magpie 更新模型目录后重新运行 `./install.sh --apply --pi`，再重启 Pi 让窗口和阈值一起生效。新会话快捷键是 `Alt+Shift+N`。普通选模和轮换会记住全局默认模型，轮换范围可用 `/scoped-models` 管理；启用轮换范围时，新会话会在范围内选取默认模型。
 
 ## 测试
 

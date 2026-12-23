@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 root = Path(sys.argv[1])
-cli = root / "local/bin/mycfg-pi-compaction"
+cli = root / "tools/pi-compaction.py"
 
 with tempfile.TemporaryDirectory() as tmp:
     agent = Path(tmp)
@@ -95,7 +95,7 @@ for model, reserve in [("magpie/codex/gpt-6.2-sol", 200000), ("openai-codex/gpt-
                        ("magpie/codex/gpt-6.3-astra", 108800)]:
     assert seed["compaction"]["modelOverrides"][model]["reserveTokens"] == reserve
 PY
-pass 'Pi 压缩同步预览、原子合并、重新计算、模型退役及手动覆盖'
+pass 'Pi 压缩同步：预览、原子合并、模型退役、手动覆盖与原生选模写入'
 
 if [[ -f /usr/lib/node_modules/pi/packages/coding-agent/dist/core/extensions/loader.js ]]; then
   node --input-type=module - "$ROOT" <<'JS' || fail 'Pi 原生选模扩展只写全局默认值'
