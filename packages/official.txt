@@ -110,7 +110,6 @@ okular
 one_gadget
 openai-codex
 openbsd-netcat
-opencode
 pacman-contrib
 pandoc-cli
 papirus-icon-theme
