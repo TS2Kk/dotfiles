@@ -575,47 +575,17 @@ class BoxedEditor extends CustomEditor {
 }
 
 export default function boxedEditorExtension(pi: ExtensionAPI): void {
-	let installTimer: ReturnType<typeof setTimeout> | undefined;
-
-	function installNow(ctx: ExtensionContext): void {
-		try {
-			if (ctx.mode !== "tui") return;
-			ctx.ui.setEditorComponent(
-				(tui, theme, keybindings) =>
-					new BoxedEditor(tui, theme, keybindings, ctx, () => pi.getThinkingLevel()),
-			);
-		} catch {
-			// Ignore stale ctx after reload/session replacement.
-		}
-	}
-
-	function scheduleInstall(ctx: ExtensionContext): void {
-		try {
-			if (ctx.mode !== "tui") return;
-		} catch {
-			return;
-		}
-		if (installTimer) clearTimeout(installTimer);
-		// Defer one tick so our rounded-box editor installs after package session_start hooks (e.g. pi-powerline-footer)
-		installTimer = setTimeout(() => {
-			installTimer = undefined;
-			installNow(ctx);
-		}, 0);
-	}
-
-	pi.on("session_start", async (_event, ctx) => {
-		scheduleInstall(ctx);
-	});
-
-	pi.on("session_switch", async (_event, ctx) => {
-		scheduleInstall(ctx);
+	// Pi awaits every session_start handler (including Powerline) before discovery.
+	// A timer can fire during another extension's asynchronous startup.
+	pi.on("resources_discover", (_event, ctx) => {
+		if (ctx.mode !== "tui") return;
+		ctx.ui.setEditorComponent(
+			(tui, theme, keybindings) =>
+				new BoxedEditor(tui, theme, keybindings, ctx, () => pi.getThinkingLevel()),
+		);
 	});
 
 	pi.on("session_shutdown", async () => {
-		if (installTimer) {
-			clearTimeout(installTimer);
-			installTimer = undefined;
-		}
 		const reg = getImageRegistry();
 		const hadActive = reg.active.size > 0;
 		reg.active.clear();
