@@ -1250,7 +1250,10 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 	}
 
 	function toggleQuotaProviderVisible(id: string): void {
-		quotaProviderPrefs[id] = !isQuotaProviderEnabled(id);
+		const enabled = !isQuotaProviderEnabled(id);
+		// JSON preserves insertion order for provider names. Re-enabling moves the entry to the end.
+		if (enabled) delete quotaProviderPrefs[id];
+		quotaProviderPrefs[id] = enabled;
 		persistPrefs();
 		requestRender();
 	}
@@ -1510,6 +1513,10 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			activeCtx.ui.setEditorText("/sessions");
 			activeCtx.ui.notify("Press Enter to switch project session", "info");
 			return;
+		}
+		// The menu glyph is at width - 4, with ↻ two columns to its left.
+		if (action.kind === "quota-header" && event.x >= width - 7 && event.x < width - 4) {
+			action = { kind: "refresh-quota" };
 		}
 		if (action.kind === "quota-header") {
 			if (quotaMenuOpen) {
@@ -2080,9 +2087,10 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 				: ` ${theme.fg("dim", arrow)} ${theme.bold(theme.fg("muted", "Quota"))} `;
 		const rightGlyph = quotaMenuOpen ? "✕" : "≡";
 		const rightGlyphStyled = theme.fg(quotaMenuOpen ? "muted" : "accent", rightGlyph);
-		const fillLen = Math.max(0, boxW - 4 - visibleWidth(titlePlain) - visibleWidth(rightGlyph));
+		const controls = theme.fg("accent", "↻") + " " + rightGlyphStyled;
+		const fillLen = Math.max(0, boxW - 4 - visibleWidth(titlePlain) - visibleWidth(controls));
 		out.push({
-			text: " " + b("╭─") + titleStyled + b("─".repeat(fillLen)) + rightGlyphStyled + b("─╮") + " ",
+			text: " " + b("╭─") + titleStyled + b("─".repeat(fillLen)) + controls + b("─╮") + " ",
 			action: { kind: "quota-header" },
 		});
 
@@ -2130,13 +2138,14 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			return out;
 		};
 
+		// Keep menu rows stationary while toggling. An implicit current provider follows explicit picks.
+		const rank = new Map(Object.keys(quotaProviderPrefs).map((id, i) => [id, i] as const));
+		const visible = providers.filter((p) => isQuotaProviderEnabled(p.id))
+			.sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size));
+		if (visible.length === 0) return emptyRows();
 		if (quotaCardCollapsed) {
-			const primary =
-				providers.find((p) => p.id === activeId && isQuotaProviderEnabled(p.id)) ??
-				providers.find((p) => isQuotaProviderEnabled(p.id));
-			if (!primary) return emptyRows();
-			const enabledCount = providers.filter((p) => isQuotaProviderEnabled(p.id)).length;
-			const extra = Math.max(0, enabledCount - 1);
+			const primary = visible[0];
+			const extra = visible.length - 1;
 			const markerPlain = primary.id === activeId ? "● " : "";
 			const marker = primary.id === activeId ? theme.fg("accent", markerPlain) : "";
 			const name =
@@ -2161,8 +2170,6 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			return out;
 		}
 
-		const visible = providers.filter((p) => isQuotaProviderEnabled(p.id));
-		if (visible.length === 0) return emptyRows();
 		const visGlyph = theme.fg("success", "◉");
 
 		for (const prov of visible) {
