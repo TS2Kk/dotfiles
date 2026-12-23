@@ -903,7 +903,7 @@ async function fetchMagpieQuotas(url: string): Promise<MagpieQuotaFetchResult | 
 				label,
 				usedPercent: 100 - remaining,
 				remainingPercent: remaining,
-				displayPercent: remaining,
+				displayPercent: 100 - remaining,
 				resetAt: parseResetAtMs(bucket.resetsAt),
 			});
 		}
@@ -967,12 +967,12 @@ function providerShortLabel(providerId: string | undefined): string {
 	}
 }
 
-function renderProgressBar(usedPct: number, barWidth: number, theme: Theme, showRemaining: boolean): string {
-	const clamped = clamp(usedPct, 0, 100);
-	const percent = showRemaining ? 100 - clamped : clamped;
-	const filled = Math.round((percent / 100) * barWidth);
+function renderProgressBar(remainingPct: number, barWidth: number, theme: Theme): string {
+	const clamped = clamp(remainingPct, 0, 100);
+	const filled = Math.round((clamped / 100) * barWidth);
 	const empty = Math.max(0, barWidth - filled);
-	const role = clamped >= 90 ? "error" : clamped >= 70 ? "warning" : "success";
+	const used = 100 - clamped;
+	const role = used >= 90 ? "error" : used >= 70 ? "warning" : "success";
 	return theme.fg(role, "█".repeat(filled)) + theme.fg("border", "░".repeat(empty));
 }
 
@@ -1932,8 +1932,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			const cActive = c.id === activeId ? 0 : 1;
 			return aActive - cActive || order[a.kind] - order[c.kind] || a.label.localeCompare(c.label);
 		});
-		const displayPct = (prov: QuotaProviderSummary, w: UsageStatusWindow) =>
-			Math.round(prov.id === MAGPIE_CODEX_QUOTA_ID ? w.remainingPercent : w.usedPercent);
+		const displayPct = (w: UsageStatusWindow) => Math.round(w.remainingPercent);
 		const pctRole = (usedPct: number) => (usedPct >= 90 ? "error" : usedPct >= 70 ? "warning" : "muted");
 		const summaryStyled = (prov: QuotaProviderSummary, maxWindows = 2): string => {
 			if (prov.kind === "subscription" && prov.windows && prov.windows.length > 0) {
@@ -1941,7 +1940,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 					.slice(0, maxWindows)
 					.map((w) => {
 						const used = Math.round(w.usedPercent);
-						return `${theme.fg("dim", w.label)} ${theme.fg(pctRole(used), `${displayPct(prov, w)}%`)}`;
+						return `${theme.fg("dim", w.label)} ${theme.fg(pctRole(used), `${displayPct(w)}%`)}`;
 					})
 					.join(" ");
 			}
@@ -2083,14 +2082,12 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 					}),
 				);
 				if (!expanded) continue;
-				const showRemaining = prov.id === MAGPIE_CODEX_QUOTA_ID;
 				const now = Date.now();
 				for (const w of prov.windows!.slice(0, 3)) {
 					const usedPct = Math.round(w.usedPercent);
-					const pct = showRemaining ? Math.round(w.remainingPercent) : usedPct;
-					const percentText = showRemaining ? `${pct}% left` : `${pct}%`;
-					let countdown = w.resetAt === undefined ? w.resetCountdown : formatCountdownMs(w.resetAt - now);
-					if (showRemaining && innerW < 18) countdown = countdown?.match(/^<?\d+[dhm]/)?.[0];
+					const remainingPct = Math.round(w.remainingPercent);
+					const percentText = `${remainingPct}%`;
+					const countdown = w.resetAt === undefined ? w.resetCountdown : formatCountdownMs(w.resetAt - now);
 					const layoutFor = (cd: string | undefined) => {
 						const rightPlain = `${percentText}${cd ? ` ${cd}` : ""}`;
 						const fixedWidth = 2 + visibleWidth(w.label) + 2 + visibleWidth(rightPlain);
@@ -2105,7 +2102,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 					const pctStyled = theme.fg(pctRole(usedPct), percentText);
 					const resetStyled = layout.countdown ? theme.fg("dim", ` ${layout.countdown}`) : "";
 					if (barW >= 4) {
-						const bar = renderProgressBar(usedPct, barW, theme, showRemaining);
+						const bar = renderProgressBar(remainingPct, barW, theme);
 						out.push(boxRow(`  ${theme.fg("dim", w.label)} ${bar} ${pctStyled}${resetStyled}`));
 					} else {
 						out.push(boxRow(leftRight(`  ${theme.fg("dim", w.label)}`, `${pctStyled}${resetStyled}`, innerW)));
