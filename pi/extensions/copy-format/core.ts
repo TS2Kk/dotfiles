@@ -72,6 +72,29 @@ export function countRawLines(text: string): number {
 	return text.split(/\r\n|\r|\n/).length;
 }
 
+export interface SelectionTuiLike {
+	hasActiveSelection?(): boolean;
+	getCopyOnSelect?(): boolean;
+	copyActiveSelectionToClipboard?(): Promise<boolean>;
+}
+
+/**
+ * Prefer the built-in fullscreen selection copy when a selection is active,
+ * matching app.message.copy semantics. Returns true when the selection path
+ * handled the key press; false means there is no selection to copy.
+ */
+export function createTuiSelectionCopier(getTui: () => SelectionTuiLike | undefined) {
+	return async (): Promise<boolean> => {
+		const tui = getTui();
+		if (!tui) return false;
+		if (typeof tui.hasActiveSelection !== "function" || !tui.hasActiveSelection()) return false;
+		if (typeof tui.getCopyOnSelect === "function" && tui.getCopyOnSelect()) return false;
+		if (typeof tui.copyActiveSelectionToClipboard !== "function") return false;
+		await tui.copyActiveSelectionToClipboard();
+		return true;
+	};
+}
+
 function readContextSource(sessionManager: CopyFormatSessionManagerLike | undefined): unknown {
 	if (!sessionManager) return undefined;
 	// Prefer the same projection the built-in /copy uses, so context_edit and
@@ -102,7 +125,10 @@ function readContextSource(sessionManager: CopyFormatSessionManagerLike | undefi
 	}
 }
 
-export function createCopyRawHandler(copyText: (text: string) => Promise<void>) {
+export function createCopyRawHandler(
+	copyText: (text: string) => Promise<void>,
+	copySelection?: () => Promise<boolean | undefined> | boolean | undefined,
+) {
 	return async (ctx: CopyFormatContextLike): Promise<void> => {
 		const notify = (message: string, level: "info" | "warning" | "error" = "info") => {
 			try {
@@ -111,6 +137,15 @@ export function createCopyRawHandler(copyText: (text: string) => Promise<void>) 
 				// Notification failures must never break the copy shortcut.
 			}
 		};
+
+		if (copySelection) {
+			try {
+				if (await copySelection()) return;
+			} catch (error) {
+				notify(`复制选区失败：${error instanceof Error ? error.message : String(error)}`, "error");
+				return;
+			}
+		}
 
 		const text = extractLastAssistantRawText(readContextSource(ctx.sessionManager));
 		if (!text) {
