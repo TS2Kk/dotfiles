@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory() as tmp:
            model("unknown", None), model("image", 1000000, type="image"))
     source = catalog.read_bytes()
     preview = sync()
-    assert "300,000" in preview.stdout and "magpie/unknown" in preview.stderr
+    assert "275,000" in preview.stdout and "magpie/unknown" in preview.stderr
     assert load() == initial
     sync("--apply")
     after = load()
@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert after["defaultModel"] == "custom" and after["enabledModels"] == ["example/example"]
     assert after["compaction"]["enabled"] is False and after["compaction"]["reserveTokens"] == 32768
     overrides = after["compaction"]["modelOverrides"]
-    assert overrides["magpie/sol"] == {"reserveTokens": 200000, "keepRecentTokens": 50000}
+    assert overrides["magpie/sol"] == {"reserveTokens": 225000, "keepRecentTokens": 60000}
     assert overrides["magpie/small"] == {"reserveTokens": 13107, "keepRecentTokens": 9830}
     assert overrides["magpie/tuned"] == {"reserveTokens": 20}
     assert overrides["openai-codex/gpt-6.2-sol"] == {"reserveTokens": 200000}
@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert updated["compaction"]["modelOverrides"]["magpie/sol"] == {
         "reserveTokens": 108800, "keepRecentTokens": 40000,
     }
-    assert updated["mycfgCompactionGenerated"]["magpie/renamed"]["reserveTokens"] == 419430
+    assert updated["mycfgCompactionGenerated"]["magpie/renamed"]["reserveTokens"] == 576717
     assert "magpie/small" not in updated["mycfgCompactionGenerated"]
     assert updated["compaction"]["modelOverrides"]["magpie/small"]["keepRecentTokens"] == 333
 
@@ -85,13 +85,30 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "magpie/sol" not in load()["compaction"]["modelOverrides"]
     assert "magpie/small" in load()["compaction"]["modelOverrides"]
     before_invalid = load()
+    models(model("codex/gpt-6.3-astra", 272000, maxTokens=128000), model("rainyun/happywan-480p", None))
+    astra = "magpie/codex/gpt-6.3-astra"
+    assert "479,600" in sync().stdout and load() == before_invalid
+    assert json.loads(catalog.read_text())["providers"]["magpie"]["models"][0]["contextWindow"] == 272000
+    assert not sync("--apply").stderr
+    migrated = json.loads(catalog.read_text())["providers"]["magpie"]["models"][0]
+    assert migrated["contextWindow"] == 872000 and migrated["maxTokens"] == 128000
+    assert load()["notices"]["compactionCosts"] is True
+    sync("--apply", "--model", astra, "--budget", "50", "70000", "--costs", "off", "--summary", "structured")
+    sync("--apply")
+    assert load()["compaction"]["modelOverrides"][astra] == {"reserveTokens": 436000, "keepRecentTokens": 70000}
+    assert not load()["notices"]["compactionCosts"] and load()["mycfgContextSummary"] == "structured"
+    assert astra not in load()["mycfgCompactionGenerated"]
+    sync("--apply", "--model", astra, "--budget", "90", "500000", ok=False)
+    sync("--apply", "--model", astra, "--reset")
+    assert load()["mycfgCompactionGenerated"][astra] == {"reserveTokens": 392400, "keepRecentTokens": 60000}
+    before_invalid = load()
     models(model("only", None))
     sync("--apply", ok=False)
     assert load() == before_invalid
     assert not (agent / "settings.json.lock").exists()
 
 seed = json.loads((root / "pi/settings.json").read_text())
-for model, reserve in [("magpie/codex/gpt-6.2-sol", 200000), ("magpie/codex/gpt-6.3-astra", 108800)]:
+for model, reserve in [("magpie/codex/gpt-6.2-sol", 225000), ("magpie/codex/gpt-6.3-astra", 392400)]:
     assert seed["compaction"]["modelOverrides"][model]["reserveTokens"] == reserve
 assert all(k.startswith("magpie/") for k in seed["compaction"]["modelOverrides"])
 assert all(m.startswith("magpie/") for m in seed["enabledModels"])

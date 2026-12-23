@@ -15,6 +15,7 @@ import tempfile
 
 GENERATED = "mycfgCompactionGenerated"
 PROVIDER = "magpie"
+ASTRA = "magpie/codex/gpt-6.3-astra"
 
 
 def mapping(value, label):
@@ -44,6 +45,8 @@ def catalog_windows(config):
         model_id = model.get("id")
         if not isinstance(model_id, str) or not model_id or not model_id.isprintable():
             raise ValueError("Magpie 聊天模型缺少有效 ID")
+        if model_id.startswith("rainyun/happywan") and model.get("contextWindow") is None:
+            continue
         key = f"{PROVIDER}/{model_id}"
         if key in windows:
             raise ValueError(f"Magpie 模型 ID 重复：{key}")
@@ -58,13 +61,17 @@ def valid_window(window):
 
 
 def override_for(window):
-    # Round 40% of the context window to an integer, leaving ~60% before compaction.
-    reserve = (2 * window + 2) // 5
-    keep = 20_000
-    for minimum, recent in ((1_000_000, 80_000), (500_000, 50_000), (256_000, 40_000)):
+    percent, keep = 60, 20_000
+    for minimum, trigger, recent in ((1_000_000, 45, 100_000), (500_000, 55, 60_000),
+                                     (256_000, 60, 40_000)):
         if window >= minimum:
-            keep = recent
+            percent, keep = trigger, recent
             break
+    return budget(window, percent, keep)
+
+
+def budget(window, percent, keep):
+    reserve = (window * (100 - percent) + 50) // 100
     return {"reserveTokens": reserve, "keepRecentTokens": min(keep, (window - reserve) // 2)}
 
 
@@ -83,6 +90,12 @@ def plan(settings, windows):
             warnings.append(f"{key} 缺少有效 contextWindow，保留已有设置")
             continue
         if key in overrides and key not in managed:
+            entry = mapping(overrides[key], key)
+            reserve = entry.get("reserveTokens", compaction.get("reserveTokens", 16384))
+            keep = entry.get("keepRecentTokens", compaction.get("keepRecentTokens", 20000))
+            if (type(reserve) is not int or type(keep) is not int or reserve < 0 or keep < 0
+                    or keep >= window - reserve or reserve * 10 < window):
+                warnings.append(f"{key} 手动阈值异常，请检查 /ctx")
             continue
         target = override_for(window)
         if overrides.get(key) != target:
@@ -117,23 +130,66 @@ def write_settings(path, settings):
             temporary.unlink(missing_ok=True)
 
 
-def refresh(agent_dir, apply):
+def configure(settings, windows, args):
+    notices = mapping(settings.setdefault("notices", {}), "notices")
+    notices.setdefault("compactionCosts", True)
+    compaction = mapping(settings.setdefault("compaction", {}), "compaction")
+    if args.auto:
+        compaction["enabled"] = args.auto == "on"
+    if args.costs:
+        notices["compactionCosts"] = args.costs == "on"
+    if args.summary:
+        settings["mycfgContextSummary"] = args.summary
+    if args.model:
+        window = windows.get(args.model)
+        if not valid_window(window):
+            raise ValueError("模型窗口不可用")
+        overrides = mapping(compaction.setdefault("modelOverrides", {}), "modelOverrides")
+        mapping(settings.setdefault(GENERATED, {}), GENERATED).pop(args.model, None)
+        if args.reset:
+            overrides.pop(args.model, None)
+        else:
+            percent, keep = args.budget
+            if not 10 <= percent <= 95 or keep < 0 or budget(window, percent, keep)["keepRecentTokens"] != keep:
+                raise ValueError("触发比例应为 10–95，保留量不得超过触发点的一半")
+            overrides[args.model] = budget(window, percent, keep)
+
+
+def refresh(agent_dir, args):
+    apply = args.apply
     settings_path = agent_dir / "settings.json"
     lock = settings_path.with_suffix(".json.lock")
     if apply:
         # pi-coding-agent also uses a settings.json.lock directory for settings writes.
         lock.mkdir(mode=0o700)
     try:
-        windows = catalog_windows(read_config(agent_dir / "models.json"))
+        catalog_path = agent_dir / "models.json"
+        snapshot = catalog_path.stat()
+        catalog = read_config(catalog_path)
+        windows = catalog_windows(catalog)
+        migrate = windows.get(ASTRA) == 272_000
+        if migrate:
+            for row in catalog["providers"][PROVIDER]["models"]:
+                if row.get("type", "chat") == "chat" and f"{PROVIDER}/{row['id']}" == ASTRA:
+                    row["contextWindow"] = windows[ASTRA] = 872_000
+            print("Astra 272,000 → 872,000")
         if not any(map(valid_window, windows.values())):
             raise ValueError("Magpie 目录没有有效的 contextWindow，保留已有覆盖")
         original = read_config(settings_path)
-        updated, changes, warnings = plan(original, windows)
+        settings = json.loads(json.dumps(original))
+        configure(settings, windows, args)
+        updated, changes, warnings = plan(settings, windows)
         for warning in warnings:
             print(warning, file=sys.stderr)
         for change in changes:
             print(change)
-        if original == updated:
+        if apply:
+            current = catalog_path.stat()
+            if (snapshot.st_ino, snapshot.st_mtime_ns) != (current.st_ino, current.st_mtime_ns):
+                raise ValueError("模型目录已变化，请重新同步")
+            if migrate:
+                write_settings(catalog_path, catalog)
+        if original == updated and not migrate:
             print("Pi 压缩配置已是最新。")
         elif apply:
             write_settings(settings_path, updated)
@@ -146,12 +202,21 @@ def refresh(agent_dir, apply):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="生成 Pi 约 60% 的上下文压缩覆盖（install.sh --apply --pi 内部使用）")
-    parser.add_argument("--apply", action="store_true", help="写入 settings.json，默认只预览")
+    parser = argparse.ArgumentParser(description="生成 Pi 分档上下文压缩覆盖（install.sh --apply --pi 内部使用）")
+    parser.add_argument("--apply", action="store_true", help="保存压缩设置并迁移 Astra 旧窗口，默认只预览")
     parser.add_argument("--agent-dir", type=Path, default=os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent")
+    parser.add_argument("--auto", choices=("on", "off"))
+    parser.add_argument("--costs", choices=("on", "off"))
+    parser.add_argument("--summary", choices=("native", "structured", "deepseek"))
+    parser.add_argument("--model")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--budget", nargs=2, type=int, metavar=("PERCENT", "KEEP"))
+    group.add_argument("--reset", action="store_true")
     args = parser.parse_args()
+    if bool(args.model) != bool(args.budget or args.reset):
+        parser.error("--model requires --budget or --reset")
     try:
-        refresh(args.agent_dir.expanduser().absolute(), args.apply)
+        refresh(args.agent_dir.expanduser().absolute(), args)
     except FileExistsError:
         print("Pi 设置正在写入，请稍后重试。", file=sys.stderr)
         return 1

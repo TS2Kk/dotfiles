@@ -164,7 +164,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   extra="$MANIFEST_EXTRA"
   if [[ "$PI_ONLY" -eq 1 ]]; then
     case "$src" in
-      pi/*) ;;
+      pi/*|tools/pi-compaction.py) ;;
       *) continue ;;
     esac
   fi

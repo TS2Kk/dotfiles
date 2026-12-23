@@ -1857,6 +1857,12 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		return out;
 	}
 
+	let contextLabel = "";
+	pi.events.on("mycfg:context", (label: unknown) => {
+		contextLabel = typeof label === "string" ? label : "";
+		requestRender();
+	});
+
 	function buildHeaderRows(width: number): Array<{ text: string; action?: RowAction }> {
 		const theme = activeTheme;
 		if (!theme || width < 10) return [];
@@ -1899,6 +1905,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		return [
 			{ text: row1, action: { kind: "header-click" } },
 			{ text: row2, action: { kind: "tab-bar" } },
+			...(contextLabel ? [{ text: theme.fg("muted", truncateToWidth(` ${contextLabel}`, width)) }] : []),
 			{ text: rule },
 		];
 	}

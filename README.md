@@ -189,9 +189,24 @@ greetd 的两个文件（`/etc/greetd/config.toml`、`/etc/pam.d/greetd`）装�
 
 ### 同步全部 Pi 文件
 
-只同步 Pi 时运行 `./install.sh --apply --pi`。该命令会同步 Pi 文件，并根据本机 Magpie 模型目录刷新约 60% 的上下文自动压缩阈值。普通安装只在缺失时初始化 `~/.pi/agent/models.json`，之后 Magpie 管理本机模型目录；`--restore-state` 会重置已有的模型目录和 Pi 运行设置，日常同步用普通 `--apply`。
+只同步 Pi 时运行 `./install.sh --apply --pi`，完成后重启 Pi。已有运行设置和模型目录会保留，`--restore-state` 会重置这些文件。安装和 Magpie 交互会话启动时会同步压缩预算，并将 `magpie/codex/gpt-6.3-astra` 的旧 272,000 窗口迁移到 872,000，其他窗口保持原值。此迁移基于本机已开启的上游容量。Magpie 重新生成旧窗口后再次同步也会执行迁移。
 
-压缩同步使用仓库内部的 `tools/pi-compaction.py`（不是用户命令），把 Magpie 对话模型的 `contextWindow` 转为 Pi 原生 `compaction.modelOverrides`，`mycfgCompactionGenerated` 记录自动管理的条目。手动修改过的模型覆盖会保留，直连模型覆盖可在 `settings.json` 中维护。Magpie 更新模型目录后重新运行 `./install.sh --apply --pi`，再重启 Pi 让窗口和阈值一起生效。新会话快捷键是 `Alt+Shift+N`。普通选模和轮换会记住全局默认模型，轮换范围可用 `/scoped-models` 管理；启用轮换范围时，新会话会在范围内选取默认模型。
+### 上下文设置
+
+在 Pi 中输入 `/ctx` 查看当前有效窗口、用量和压缩点，设置全局自动压缩、费用提示、当前 Magpie 模型的触发百分比与近期保留量，或恢复分档策略。菜单显示的全局开关可能被项目设置覆盖。修改预算或模型目录后重启 Pi。侧边栏显示触发比例和距阈值的剩余量，压缩后等下一轮回复再计量。压缩记录列出当前分支最近五次摘要请求的用量和估算费用。
+
+| 上下文窗口 | 超过窗口比例时压缩 | 近期原文目标 |
+|---|---:|---:|
+| 小于 256,000 | 60% | 20,000 |
+| 256,000 至 499,999 | 60% | 40,000 |
+| 500,000 至 999,999 | 55% | 60,000 |
+| 1,000,000 及以上 | 45% | 100,000 |
+
+保留量最多为触发点的一半。运行 `python3 tools/pi-compaction.py` 可只读预览，添加 `--apply` 保存。脚本按完整模型 ID 更新 `compaction.modelOverrides`，仅管理与 `mycfgCompactionGenerated` 一致的条目，已有手动覆盖继续生效。目录变化后可在 `/ctx` 手动同步。
+
+摘要可选 Pi 原生（默认）、当前模型结构化摘要或 Rainyun DeepSeek Flash 低思考强度。后两者保留 Pi 的切分和文件追踪，失败时回退原生压缩。选择 DeepSeek 需要在全局菜单确认向该上游发送待压缩历史、工具输出和旧摘要。选择后下次压缩生效。长期记忆由 `/memory` 单独管理。
+
+新会话快捷键是 `Alt+Shift+N`。普通选模和轮换会记住全局默认模型，轮换范围可用 `/scoped-models` 管理；启用轮换范围时，新会话会在范围内选取默认模型。
 
 ## 测试
 

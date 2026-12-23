@@ -58,6 +58,8 @@ pi/themes/github-dark.json	~/.pi/agent/themes/github-dark.json	user	Pi Agent Neo
 pi/extensions/powerline-footer/theme.json	~/.pi/agent/extensions/powerline-footer/theme.json	user	Pi Agent Powerline 底栏 GitHub Dark 配色（禁用彩色 think 渐变）
 pi/extensions/quick-commands.ts	~/.pi/agent/extensions/quick-commands.ts	user	Pi Agent 高频命令扩展（/exit、/continue、/retry）
 pi/extensions/copy-format/	~/.pi/agent/extensions/copy-format/	user	Pi Agent 复制格式扩展（快捷键优先复制选区，否则复制最后一条回复的未折行 Markdown 原文）	mirror
+tools/pi-compaction.py	~/.pi/agent/context-sync.py	user	Pi 上下文配置同步与窗口迁移
+pi/extensions/context-settings.ts	~/.pi/agent/extensions/context-settings.ts	user	Pi /ctx 上下文设置和摘要
 pi/extensions/remember-model.ts	~/.pi/agent/extensions/remember-model.ts	user	Pi Agent 交互切换模型时自动记住上次使用的默认模型（写入 settings.json）
 pi/extensions/vim-select.ts	~/.pi/agent/extensions/vim-select.ts	user	Pi Agent 选择器 Neovim 键位扩展（hjkl 导航、/ 进入搜索、Esc 返回浏览，释放 Tab 原生用途）
 pi/extensions/notify-alacritty-fallback.ts	~/.pi/agent/extensions/notify-alacritty-fallback.ts	user	Pi Agent 智能桌面通知扩展（窗口/tmux 面板聚焦免打扰、权限审查/等待确认自动推送、后台 tmux 与 Alacritty 兼容）

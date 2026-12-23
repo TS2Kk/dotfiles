@@ -66,8 +66,8 @@ pass '计划模式不写生成主题或自启种子'
 run --apply --pi > "$tmp/pi.log" || fail 'Pi 定向安装成功'
 cmp -s "$repo/pi/models.json" "$pi_models" || fail 'Pi 定向安装初始化 Pi 模型目录'
 [[ ! -e "$HOME/.local/bin/mycfg-pi-compaction" ]] || fail 'Pi 定向安装不再部署独立压缩命令'
-python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); c=s["compaction"]["modelOverrides"]["magpie/custom"]; assert c["reserveTokens"]==200000 and c["keepRecentTokens"]==50000' "$pi_settings" ||
-  fail 'Pi 定向安装自动刷新 60% 压缩阈值'
+python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); c=s["compaction"]["modelOverrides"]["magpie/custom"]; assert c["reserveTokens"]==225000 and c["keepRecentTokens"]==60000' "$pi_settings" ||
+  fail 'Pi 定向安装自动刷新分档压缩阈值'
 [[ ! -e "$autostart" && ! -e "$kitty_config" ]] || fail 'Pi 定向安装保留其他应用配置'
 ! grep -q 'MIME defaults\|工作区绑定\|绑定  ' "$tmp/pi.log" || fail 'Pi 定向安装跳过全局安装步骤'
 pass 'Pi 定向安装初始化配置、自动刷新压缩阈值并跳过其他应用和安装后步骤'

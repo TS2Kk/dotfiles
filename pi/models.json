@@ -404,7 +404,7 @@
             "supportsOpenAIGrammarTools": true,
             "supportsStrictMode": true
           },
-          "contextWindow": 272000,
+          "contextWindow": 872000,
           "cost": {
             "cacheRead": 0.4,
             "cacheWrite": 10,
