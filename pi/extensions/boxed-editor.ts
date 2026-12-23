@@ -7,6 +7,7 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 	type KeybindingsManager,
+	type Theme,
 } from "@earendil-works/pi-coding-agent";
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
@@ -257,12 +258,22 @@ class BoxedEditor extends CustomEditor {
 	private readonly ctx: ExtensionContext;
 	private readonly cwd: string;
 	private readonly fallbackTheme: EditorTheme;
+	private readonly fallbackUiTheme?: Theme;
+	private readonly getThinkingLevel?: () => ReturnType<ExtensionAPI["getThinkingLevel"]>;
+	private assignedBorderColor?: (text: string) => string;
 	private persistedHistory: string[];
 	private wrappedOnSubmit?: (text: string) => void;
 
-	constructor(tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager, ctx: ExtensionContext) {
+	constructor(
+		tui: TUI,
+		theme: EditorTheme,
+		keybindings: KeybindingsManager,
+		ctx: ExtensionContext,
+		getThinkingLevel?: () => ReturnType<ExtensionAPI["getThinkingLevel"]>,
+	) {
 		super(tui, theme, keybindings, { paddingX: 0 });
 		this.ctx = ctx;
+		this.getThinkingLevel = getThinkingLevel;
 		let cwd = process.cwd();
 		try {
 			cwd = ctx.cwd;
@@ -271,6 +282,23 @@ class BoxedEditor extends CustomEditor {
 		}
 		this.cwd = cwd;
 		this.fallbackTheme = theme;
+		try {
+			this.fallbackUiTheme = ctx.ui.theme;
+		} catch {
+			this.fallbackUiTheme = undefined;
+		}
+
+		// Pi copies borderColor from defaultEditor after the custom editor is created, which
+		// can race with startup's updateEditorBorderColor(). Resolve the color from the live
+		// thinking level on every access instead of trusting the copied callback.
+		Object.defineProperty(this, "borderColor", {
+			configurable: true,
+			enumerable: true,
+			get: () => (text: string) => this.paintBorder(text),
+			set: (handler: unknown) => {
+				this.assignedBorderColor = typeof handler === "function" ? (handler as (text: string) => string) : undefined;
+			},
+		});
 
 		// Wrap onSubmit so submitted [Image #N] tokens move cleanly into submitted registry
 		Object.defineProperty(this, "onSubmit", {
@@ -304,14 +332,51 @@ class BoxedEditor extends CustomEditor {
 		}
 	}
 
-	private currentTheme(): EditorTheme {
+	private currentTheme(): Theme {
+		const full = this.currentFullTheme();
+		if (full) return full;
+		// Last-resort fallback when the UI theme was unavailable during construction.
+		return this.fallbackTheme as unknown as Theme;
+	}
+
+	private currentFullTheme(): Theme | undefined {
 		try {
-			return this.ctx.ui.theme;
+			const thm = this.ctx.ui.theme;
+			if (thm && typeof thm.getThinkingBorderColor === "function") return thm;
 		} catch {
-			// After /reload or session replacement the old ctx is stale; keep rendering with
-			// the theme captured at construction instead of crashing the TUI.
-			return this.fallbackTheme;
+			// Stale ctx after reload/session replacement.
 		}
+		return this.fallbackUiTheme;
+	}
+
+	private currentThinkingLevel(): ReturnType<ExtensionAPI["getThinkingLevel"]> {
+		try {
+			const level = this.getThinkingLevel?.();
+			if (typeof level === "string") return level;
+		} catch {
+			// Fall through to the context snapshot.
+		}
+		try {
+			const level = this.ctx.thinkingLevel;
+			if (typeof level === "string") return level;
+		} catch {
+			// Stale ctx after reload/session replacement.
+		}
+		return "off";
+	}
+
+	private paintBorder(text: string): string {
+		const thm = this.currentFullTheme();
+		if (thm && typeof thm.getThinkingBorderColor === "function") {
+			try {
+				if (this.getText().trimStart().startsWith("!")) return thm.getBashModeBorderColor()(text);
+				return thm.getThinkingBorderColor(this.currentThinkingLevel())(text);
+			} catch {
+				// Fall back to the assigned callback below.
+			}
+		}
+		if (this.assignedBorderColor) return this.assignedBorderColor(text);
+		return this.fallbackTheme.borderColor(text);
 	}
 
 	private commitActiveImagesForSubmit(text: string): void {
@@ -516,7 +581,8 @@ export default function boxedEditorExtension(pi: ExtensionAPI): void {
 		try {
 			if (ctx.mode !== "tui") return;
 			ctx.ui.setEditorComponent(
-				(tui, theme, keybindings) => new BoxedEditor(tui, theme, keybindings, ctx),
+				(tui, theme, keybindings) =>
+					new BoxedEditor(tui, theme, keybindings, ctx, () => pi.getThinkingLevel()),
 			);
 		} catch {
 			// Ignore stale ctx after reload/session replacement.
