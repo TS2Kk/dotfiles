@@ -29,6 +29,7 @@ const OWNER_SYM = Symbol.for("pi.nvim-sidebar.owner");
 const ORIGINAL_SYM = Symbol.for("pi.nvim-sidebar.original");
 const SELECTION_ADAPTER_SYM = Symbol.for("pi.nvim-sidebar.selection-adapter");
 const USAGE_STATUS_EVENT = "subscription-usage/status/v1";
+const MAGPIE_CODEX_QUOTA_ID = "magpie-codex-plus";
 
 const STATE_PATH = join(homedir(), ".pi", "agent", "state", "nvim-sidebar.json");
 const AUTH_PATH = join(homedir(), ".pi", "agent", "auth.json");
@@ -106,6 +107,7 @@ interface UsageStatusWindow {
 	usedPercent: number;
 	displayPercent: number;
 	resetCountdown?: string;
+	resetAt?: number;
 }
 
 interface UsageStatusEvent {
@@ -661,12 +663,12 @@ function buildNvimTree(
 async function fetchJsonWithTimeout(
 	url: string,
 	headers: Record<string, string>,
-	timeoutMs = 5000,
+	redirect: RequestRedirect = "follow",
 ): Promise<unknown | undefined> {
 	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	const timer = setTimeout(() => controller.abort(), 5000);
 	try {
-		const res = await fetch(url, { headers, signal: controller.signal });
+		const res = await fetch(url, { headers, redirect, signal: controller.signal });
 		if (!res.ok) return undefined;
 		return await res.json();
 	} catch {
@@ -772,6 +774,54 @@ async function fetchOpenCodeGoDirect(apiKey: string): Promise<QuotaProviderSumma
 	};
 }
 
+function magpieCodexQuotaUrl(model: ExtensionContext["model"]): string | undefined {
+	if (model?.provider !== "magpie" || !model.id.startsWith("codex/")) return undefined;
+	const base = URL.parse(model.baseUrl);
+	if (!base || !["http:", "https:"].includes(base.protocol) || base.username || base.password) return undefined;
+	if (!["127.0.0.1", "localhost", "[::1]"].includes(base.hostname)) return undefined;
+	return new URL("/v1/magpie/quotas", base).href;
+}
+
+async function fetchMagpieCodexQuota(url: string): Promise<QuotaProviderSummary> {
+	const raw = (await fetchJsonWithTimeout(url, { Accept: "application/json" }, "error")) as {
+		data?: Array<{
+			provider?: string;
+			kind?: string;
+			plan?: string;
+			lastServedAt?: string;
+			windows?: Array<{ name?: string; remaining?: number; resetsAt?: string }>;
+		}>;
+	} | undefined;
+	const accounts = Array.isArray(raw?.data) ? raw.data : [];
+	const latestServe = (timestamp?: string) => typeof timestamp === "string" ? Date.parse(timestamp) || 0 : 0;
+	const account = accounts
+		.filter((entry) => entry?.provider === "codex" && entry.kind === "subscription" && entry.plan === "plus")
+		.sort((a, b) => latestServe(b.lastServedAt) - latestServe(a.lastServedAt))[0];
+
+	const windows: UsageStatusWindow[] = [];
+	const buckets = Array.isArray(account?.windows) ? account.windows : [];
+	for (const [name, label, kind] of [["5 hours", "5h", "hourly"], ["7 days", "7d", "weekly"]]) {
+		const bucket = buckets.find((window) => window?.name === name);
+		if (typeof bucket?.remaining !== "number" || !Number.isFinite(bucket.remaining)) continue;
+		const remaining = clamp(bucket.remaining, 0, 100);
+		windows.push({
+			kind,
+			label,
+			usedPercent: 100 - remaining,
+			remainingPercent: remaining,
+			displayPercent: remaining,
+			resetAt: typeof bucket.resetsAt === "string" ? Date.parse(bucket.resetsAt) : undefined,
+		});
+	}
+	return {
+		id: MAGPIE_CODEX_QUOTA_ID,
+		label: "GPT Plus",
+		kind: "subscription",
+		windows,
+		detailText: windows.length === 0 ? "No data" : undefined,
+	};
+}
+
 function providerShortLabel(providerId: string | undefined): string {
 	switch (providerId) {
 		case "opencode-go":
@@ -799,9 +849,10 @@ function providerShortLabel(providerId: string | undefined): string {
 	}
 }
 
-function renderProgressBar(usedPct: number, barWidth: number, theme: Theme): string {
+function renderProgressBar(usedPct: number, barWidth: number, theme: Theme, showRemaining: boolean): string {
 	const clamped = clamp(usedPct, 0, 100);
-	const filled = Math.round((clamped / 100) * barWidth);
+	const percent = showRemaining ? 100 - clamped : clamped;
+	const filled = Math.round((percent / 100) * barWidth);
 	const empty = Math.max(0, barWidth - filled);
 	const role = clamped >= 90 ? "error" : clamped >= 70 ? "warning" : "success";
 	return theme.fg(role, "█".repeat(filled)) + theme.fg("border", "░".repeat(empty));
@@ -931,8 +982,10 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 
 	// Quota & Balance state
 	let activeUsageEvent: UsageStatusEvent | undefined;
+	let magpieCodexQuota: { url: string; summary: QuotaProviderSummary } | undefined;
 	let extraQuotas: QuotaProviderSummary[] = [];
 	let quotaInitialized = false;
+	let quotaRefreshId = 0;
 
 	// Todo state (synced from rpiv-todo branch entries & tool results)
 	let todoTasks: TodoTask[] = [];
@@ -985,8 +1038,19 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 	}
 
 	async function refreshAllQuotas(): Promise<void> {
+		const epoch = sessionEpoch;
+		const refreshId = ++quotaRefreshId;
+		const model = activeCtx?.model;
+		const activeProvider = model?.provider;
+		const magpieUrl = magpieCodexQuotaUrl(model);
+		const isCurrentRefresh = () => epoch === sessionEpoch && refreshId === quotaRefreshId;
+		if (magpieCodexQuota?.url !== magpieUrl) magpieCodexQuota = undefined;
+		const magpieTask = magpieUrl && fetchMagpieCodexQuota(magpieUrl).then((summary) => {
+			if (!isCurrentRefresh()) return;
+			magpieCodexQuota = { url: magpieUrl, summary };
+			requestRender();
+		});
 		const auth = loadAuthMap();
-		const activeProvider = activeCtx?.model?.provider;
 		const results: QuotaProviderSummary[] = [];
 		const tasks: Array<Promise<void>> = [];
 
@@ -1047,13 +1111,16 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			}
 		}
 
-		await Promise.all(tasks);
-		// Stable ordering: subscriptions -> balances -> api keys
-		const order = { subscription: 0, balance: 1, apikey: 2 };
-		results.sort((a, b) => order[a.kind] - order[b.kind] || a.label.localeCompare(b.label));
-		extraQuotas = results;
-		quotaInitialized = true;
-		requestRender();
+		await Promise.allSettled(tasks);
+		if (isCurrentRefresh()) {
+			// Stable ordering: subscriptions -> balances -> api keys
+			const order = { subscription: 0, balance: 1, apikey: 2 };
+			results.sort((a, b) => order[a.kind] - order[b.kind] || a.label.localeCompare(b.label));
+			extraQuotas = results;
+			quotaInitialized = true;
+			requestRender();
+		}
+		await magpieTask;
 	}
 
 	function handleRowAction(action: RowAction, event: TuiMouseEvent, width: number): void {
@@ -1129,7 +1196,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		}
 		if (action.kind === "refresh-quota") {
 			void refreshAllQuotas();
-			activeCtx?.ui.notify("Quota refreshed (/usage for full breakdown)", "info");
+			activeCtx?.ui.notify("Refreshing sidebar quotas…", "info");
 		}
 	}
 
@@ -1588,16 +1655,18 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		});
 
 		// Gather active subscription + all other configured providers
-		const activeProvId = activeUsageEvent?.status === "ready" ? activeUsageEvent.providerId : undefined;
-		const activeSub: QuotaProviderSummary | undefined =
-			activeProvId && activeUsageEvent?.windows && activeUsageEvent.windows.length > 0
-				? {
-						id: activeProvId,
-						label: providerShortLabel(activeProvId),
-						kind: "subscription",
-						windows: activeUsageEvent.windows,
-					}
-				: undefined;
+		const magpieUrl = magpieCodexQuotaUrl(activeCtx?.model);
+		const eventProviderId = activeUsageEvent?.status === "ready" ? activeUsageEvent.providerId : undefined;
+		let activeSub = magpieUrl && magpieCodexQuota?.url === magpieUrl ? magpieCodexQuota.summary : undefined;
+		if (!magpieUrl && eventProviderId && activeUsageEvent?.windows?.length) {
+			activeSub = {
+				id: eventProviderId,
+				label: providerShortLabel(eventProviderId),
+				kind: "subscription",
+				windows: activeUsageEvent.windows,
+			};
+		}
+		const activeProvId = activeSub?.id ?? (magpieUrl ? undefined : eventProviderId);
 
 		const allProviders: QuotaProviderSummary[] = [];
 		if (activeSub) allProviders.push(activeSub);
@@ -1652,14 +1721,21 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 						providerId: prov.id,
 					}),
 				);
+				const showRemaining = prov.id === MAGPIE_CODEX_QUOTA_ID;
+				const now = Date.now();
 				for (const w of prov.windows.slice(0, 3)) {
 					const usedPct = Math.round(w.usedPercent);
-					const bar = renderProgressBar(usedPct, barW, theme);
+					const bar = renderProgressBar(usedPct, barW, theme, showRemaining);
 					const pctRole = usedPct >= 90 ? "error" : usedPct >= 70 ? "warning" : "muted";
-					const pctStr = theme.fg(pctRole, `${usedPct}%`);
-					const resetStr = w.resetCountdown ? theme.fg("dim", ` ${w.resetCountdown}`) : "";
+					const percentText = showRemaining ? `${Math.round(w.remainingPercent)}% left` : `${usedPct}%`;
+					const pctStr = theme.fg(pctRole, percentText);
+					let countdown = w.resetAt === undefined ? w.resetCountdown : formatCountdownMs(w.resetAt - now);
+					if (showRemaining && innerW < 18) countdown = countdown?.match(/^<?\d+[dhm]/)?.[0];
+					const resetStr = countdown ? theme.fg("dim", ` ${countdown}`) : "";
 					const lbl = theme.fg("dim", w.label.padEnd(2));
-					out.push(boxRow(leftRight(`${lbl} ${bar}`, `${pctStr}${resetStr}`, innerW)));
+					const right = `${pctStr}${resetStr}`;
+					const hasBarRoom = visibleWidth(lbl) + barW + visibleWidth(right) + 2 <= innerW;
+					out.push(boxRow(leftRight(!showRemaining || hasBarRoom ? `${lbl} ${bar}` : lbl, right, innerW)));
 				}
 			} else if (prov.kind === "balance" && prov.balanceText) {
 				out.push(
@@ -1668,7 +1744,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 						{ kind: "refresh-quota" },
 					),
 				);
-			} else if (prov.kind === "apikey" && prov.detailText) {
+			} else if (prov.detailText) {
 				out.push(
 					boxRow(leftRight(theme.fg("dim", prov.label), theme.fg("dim", prov.detailText), innerW)),
 				);
