@@ -1,0 +1,10 @@
+[Unit]
+Description=Release ThinkPad charge start threshold after UPower disables charge limit
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/thinkpad-charge-release.sh
+
+[Install]
+WantedBy=multi-user.target

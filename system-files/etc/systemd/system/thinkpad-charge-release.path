@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch UPower charge threshold status for ThinkPad release workaround
+
+[Path]
+PathChanged=/var/lib/upower/charging-threshold-status
+Unit=thinkpad-charge-release.service
+
+[Install]
+WantedBy=multi-user.target

@@ -135,4 +135,7 @@ system-files/etc/systemd/system/kvm-nat-bypass-routes.service	/etc/systemd/syste
 system-files/etc/udev/rules.d/50-nuphy.rules	/etc/udev/rules.d/50-nuphy.rules	root	NuPhy 键盘 hidraw 权限
 system-files/etc/udev/rules.d/50-vgn-mouse.rules	/etc/udev/rules.d/50-vgn-mouse.rules	root	VGN 鼠标 hidraw 权限
 system-files/etc/udev/hwdb.d/61-battery-local.hwdb	/etc/udev/hwdb.d/61-battery-local.hwdb	root	upower 充电阈值 45/80（BAT0）
+system-files/usr/local/sbin/thinkpad-charge-release.sh	/usr/local/sbin/thinkpad-charge-release.sh	root	UPower 关闭 ThinkPad 阈值后规整 0/100 为 95/100，恢复充电
+system-files/etc/systemd/system/thinkpad-charge-release.service	/etc/systemd/system/thinkpad-charge-release.service	root	执行 ThinkPad 充电阈值规整脚本
+system-files/etc/systemd/system/thinkpad-charge-release.path	/etc/systemd/system/thinkpad-charge-release.path	root	监视 UPower 充电阈值状态文件变化
 system-files/usr/local/sbin/kvm-nat-bypass-routes.sh	/usr/local/sbin/kvm-nat-bypass-routes.sh	root	上面那个 service 的脚本
