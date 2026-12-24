@@ -39,6 +39,18 @@ const {
 const { formatMemoryStatusReport, getMemoryArgumentCompletions, handleMemoryCommand } = await loadMod(
 	"pi/extensions/dual-memory/command.ts",
 );
+const commands = new Map();
+(await loadMod("pi/extensions/quick-commands.ts")).default({ registerCommand: (name, cmd) => commands.set(name, cmd) });
+let newSessions = 0;
+let warnings = 0;
+const clearCtx = { newSession: async () => { newSessions++; return { cancelled: true }; }, ui: { notify() { warnings++; } } };
+await commands.get("clear").handler("unexpected", clearCtx);
+assert.equal(newSessions, 0);
+assert.equal(warnings, 1);
+await commands.get("clear").handler("", clearCtx);
+assert.equal(warnings, 1, "cancellation produces no success notification");
+assert.equal(newSessions, 1, "clear delegates once to Pi and respects cancellation");
+
 const dualMemoryExt = await loadMod("pi/extensions/dual-memory/index.ts");
 
 // 1) Repo default config uses magpie/rainyun/deepseek-v4.1-flash-1214 and 4000/6000 hard limits
@@ -530,7 +542,7 @@ try {
 		assert.equal(aUI.length, aEventCount, "old epoch emits no more status or notifications");
 		assert.deepEqual(bUI, [], "old epoch cannot update the new project UI");
 
-		const switching = handlers.get("session_before_switch")({}, b);
+		const switching = handlers.get("session_before_switch")({ reason: "resume" }, b);
 		assert.equal(calls.length, 3, "switch fallback can extract a pending turn below the normal threshold");
 		assert.match(calls[2].prompt, /B pending turn/);
 		assert.doesNotMatch(calls[2].prompt, /A historical turn|A turn after snapshot/);
@@ -564,6 +576,39 @@ try {
 		calls[5].resolve(reply({ action: "update", project_memory: "# C memory\n- saved before quit", summary: "updated C" }));
 		await pendingShutdown;
 		assert.match(readMemoryFile(getProjectMemoryPath(bDir, agentDir)), /saved before quit/);
+
+		const dUI = [];
+		const dEntries = [user("d1", "D first turn"), user("d2", "D second turn")];
+		const { proxy: d, revoke } = Proxy.revocable(makeCtx(bDir, "session-d", dEntries, dUI), {});
+		handlers.get("session_start")({}, d);
+		await handlers.get("session_before_switch")({ reason: "new" }, d);
+		assert.equal(calls.length, 6, "a cancellable new session starts no extraction");
+		handlers.get("agent_settled")({ aborted: false }, d);
+		assert.equal(calls.length, 7);
+		dEntries.push(user("d3", "D last turn"));
+		let switched = false;
+		const oldRegistry = d.modelRegistry;
+		const shutdown = handlers.get("session_shutdown")({ reason: "new", targetSessionFile: "next.jsonl" }).then(() => { switched = true; });
+		await flushBackground();
+		assert.equal(switched, true, "new session never waits on an outstanding model request");
+		await shutdown;
+		revoke();
+		oldRegistry.complete = () => { throw new Error("retired model runtime"); };
+		const nextHandlers = new Map();
+		dualMemoryExt.default({ on: (name, fn) => nextHandlers.set(name, fn), registerTool() {}, registerCommand() {} });
+		const next = makeCtx(bDir, "session-e", [], []);
+		next.sessionManager.getSessionFile = () => "next.jsonl";
+		nextHandlers.get("session_start")({ reason: "new" }, next);
+		const eventCount = dUI.length;
+		calls[6].resolve(noop);
+		await flushBackground();
+		assert.equal(calls.length, 8);
+		assert.match(calls[7].prompt, /D last turn/);
+		assert.doesNotMatch(calls[7].prompt, /D first turn|D second turn/);
+		calls[7].resolve(reply({ action: "update", project_memory: "# D memory\n- saved after new", summary: "updated D" }));
+		await flushBackground();
+		assert.match(readMemoryFile(getProjectMemoryPath(bDir, agentDir)), /saved after new/);
+		assert.equal(dUI.length, eventCount, "detached work leaves the UI alone");
 	} finally {
 		if (prevDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = prevDir;

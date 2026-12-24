@@ -57,7 +57,7 @@ pi/models.json	~/.pi/agent/models.json	user	Pi 模型目录初始种子，已有
 pi/settings.json	~/.pi/agent/settings.json	user	Pi Agent 初始配置种子（运行时会随模型/扩展状态漂移）	state
 pi/themes/github-dark.json	~/.pi/agent/themes/github-dark.json	user	Pi Agent Neovim 同款 GitHub Dark Default 高可读配色主题
 pi/extensions/powerline-footer/theme.json	~/.pi/agent/extensions/powerline-footer/theme.json	user	Pi Agent Powerline 底栏 GitHub Dark 配色（禁用彩色 think 渐变）
-pi/extensions/quick-commands.ts	~/.pi/agent/extensions/quick-commands.ts	user	Pi Agent 高频命令扩展（/exit、/continue、/retry）
+pi/extensions/quick-commands.ts	~/.pi/agent/extensions/quick-commands.ts	user	Pi Agent 高频命令扩展（/clear、/exit、/continue、/retry）
 pi/extensions/copy-format/	~/.pi/agent/extensions/copy-format/	user	Pi Agent 复制格式扩展（快捷键优先复制选区，否则复制最后一条回复的未折行 Markdown 原文）	mirror
 tools/pi-compaction.py	~/.pi/agent/context-sync.py	user	Pi 上下文配置同步与窗口迁移
 pi/extensions/context-settings.ts	~/.pi/agent/extensions/context-settings.ts	user	Pi /ctx 上下文设置和摘要

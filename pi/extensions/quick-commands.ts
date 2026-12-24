@@ -47,6 +47,17 @@ function isIdle(ctx: CommandContext): boolean {
 }
 
 export default function quickCommands(pi: ExtensionAPI) {
+  pi.registerCommand("clear", {
+    description: "新建空白会话，保留旧会话历史（同 /new）",
+    handler: async (args, ctx) => {
+      if (args.trim()) {
+        ctx.ui.notify("/clear 不接受参数", "warning");
+        return;
+      }
+      await ctx.newSession();
+    },
+  });
+
   pi.registerCommand("exit", {
     description: "退出 Pi 会话",
     handler: async (_args: string, ctx: CommandContext) => {

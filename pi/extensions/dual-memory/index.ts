@@ -21,6 +21,14 @@ import type { ConsolidationResult, MemoryScope } from "./types.ts";
 
 const STATUS_KEY = "dual-memory";
 
+// Pi caches the extension factory across /new, but retires the old model runtime.
+// Keep only a short-lived handoff for the matching replacement session.
+type FlushContext = Pick<ExtensionContext, "cwd" | "model" | "modelRegistry" | "sessionManager">;
+const pendingFlushes = new Map<string, (registry: ExtensionContext["modelRegistry"]) => void>();
+function replacementKey(agentDir: string, cwd: string, file?: string): string {
+	return JSON.stringify([agentDir, cwd, file]);
+}
+
 function formatInjectionBlock(options: {
 	globalPath: string;
 	projectPath: string;
@@ -56,12 +64,13 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 	const agentDir = resolveAgentDir();
 	let activeCtx: ExtensionContext | undefined;
 	let sessionEpoch = 0;
+	let detached = false;
 	let backgroundConsolidation: Promise<ConsolidationResult> | undefined;
 
 	const consolidator = new MemoryConsolidator(loadMemoryConfig(agentDir), {
 		agentDir,
 		onUsage: ({ provider, model, usage }) => {
-			if (typeof pi.appendUsage === "function") {
+			if (!detached && typeof pi.appendUsage === "function") {
 				pi.appendUsage({ kind: "memory", provider, model, usage });
 			}
 		},
@@ -114,10 +123,17 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 			});
 	};
 
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", (event, ctx) => {
 		sessionEpoch += 1;
+		detached = false;
 		activeCtx = ctx;
 		reloadConfig();
+		if (event.reason === "new") {
+			const key = replacementKey(agentDir, ctx.cwd, ctx.sessionManager.getSessionFile?.());
+			const flush = pendingFlushes.get(key);
+			pendingFlushes.delete(key);
+			if (consolidator.getConfig().autoExtract && isProjectTrusted(ctx)) flush?.(ctx.modelRegistry);
+		}
 	});
 
 	pi.on("session_switch", (_event, ctx) => {
@@ -156,7 +172,9 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 		scheduleBackgroundConsolidation(ctx, "extract", ["global", "project"], "agent_settled");
 	});
 
-	pi.on("session_before_switch", async (_event, ctx) => {
+	pi.on("session_before_switch", async (event, ctx) => {
+		// For /new, wait until the switch is confirmed and Pi has settled the last turn.
+		if (event.reason === "new") return;
 		activeCtx = ctx;
 		const cfg = consolidator.getConfig();
 		if (!cfg.autoExtract || !isProjectTrusted(ctx)) return;
@@ -176,7 +194,38 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 		}
 	});
 
-	pi.on("session_shutdown", async () => {
+	async function flushPending(ctx: FlushContext, budgetMs: number) {
+		// Capture the outgoing runtime before the first await. Pi invalidates ctx on replacement.
+		const { cwd, model, modelRegistry, sessionManager } = ctx;
+		const pending = backgroundConsolidation;
+		const deadline = performance.now() + budgetMs;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			if (pending) {
+				await Promise.race([
+					pending.catch(() => {}),
+					new Promise<void>((resolve) => { timer = setTimeout(resolve, budgetMs); }),
+				]);
+			}
+			const timeoutMs = Math.floor(deadline - performance.now());
+			if (timeoutMs <= 0 || consolidator.isRunning() || !consolidator.hasPendingTranscript(sessionManager)) return;
+			await consolidator.consolidate({
+				mode: "extract",
+				scopes: ["global", "project"],
+				trigger: "shutdown",
+				cwd: cwd || process.cwd(),
+				timeoutMs,
+				signal: AbortSignal.timeout(timeoutMs),
+				ctx: { model, modelRegistry, sessionManager },
+			});
+		} catch {
+			// Preserve normal shutdown if memory extraction fails.
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	pi.on("session_shutdown", async (event) => {
 		sessionEpoch += 1;
 		const ctx = activeCtx;
 		activeCtx = undefined;
@@ -184,32 +233,23 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 		if (!ctx) return;
 		const cfg = consolidator.getConfig();
 		if (!cfg.autoExtract || !isProjectTrusted(ctx)) return;
-		const budgetMs = Math.min(cfg.timeoutMs, 5_000);
-		const deadline = performance.now() + budgetMs;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		try {
-			if (backgroundConsolidation) {
-				await Promise.race([
-					backgroundConsolidation.catch(() => {}),
-					new Promise<void>((resolve) => { timer = setTimeout(resolve, budgetMs); }),
-				]);
-			}
-			const timeoutMs = Math.floor(deadline - performance.now());
-			if (timeoutMs <= 0 || consolidator.isRunning() || !consolidator.hasPendingTranscript(ctx.sessionManager)) return;
-			await consolidator.consolidate({
-				mode: "extract",
-				scopes: ["global", "project"],
-				trigger: "shutdown",
-				cwd: ctx.cwd || process.cwd(),
-				timeoutMs,
-				signal: AbortSignal.timeout(timeoutMs),
-				ctx,
-			});
-		} catch {
-			// Preserve normal shutdown if memory extraction fails.
-		} finally {
-			clearTimeout(timer);
+		if (event.reason === "new") {
+			detached = true;
+			const { cwd, model, sessionManager } = ctx;
+			if (!backgroundConsolidation && !consolidator.hasPendingTranscript(sessionManager)) return;
+			const key = replacementKey(agentDir, cwd, event.targetSessionFile);
+			const flush = (modelRegistry: ExtensionContext["modelRegistry"]) => {
+				clearTimeout(expiry);
+				void flushPending({ cwd, model, sessionManager, modelRegistry }, Math.min(cfg.timeoutMs, 6_000)).catch(() => {});
+			};
+			const expiry = setTimeout(() => {
+				if (pendingFlushes.get(key) === flush) pendingFlushes.delete(key);
+			}, 30_000);
+			expiry.unref();
+			pendingFlushes.set(key, flush);
+			return;
 		}
+		await flushPending(ctx, Math.min(cfg.timeoutMs, 5_000));
 	});
 
 	pi.registerTool({
