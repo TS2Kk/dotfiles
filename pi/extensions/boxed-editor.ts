@@ -259,7 +259,6 @@ class BoxedEditor extends CustomEditor {
 	private readonly cwd: string;
 	private readonly fallbackTheme: EditorTheme;
 	private readonly fallbackUiTheme?: Theme;
-	private readonly getThinkingLevel?: () => ReturnType<ExtensionAPI["getThinkingLevel"]>;
 	private assignedBorderColor?: (text: string) => string;
 	private persistedHistory: string[];
 	private wrappedOnSubmit?: (text: string) => void;
@@ -269,11 +268,9 @@ class BoxedEditor extends CustomEditor {
 		theme: EditorTheme,
 		keybindings: KeybindingsManager,
 		ctx: ExtensionContext,
-		getThinkingLevel?: () => ReturnType<ExtensionAPI["getThinkingLevel"]>,
 	) {
 		super(tui, theme, keybindings, { paddingX: 0 });
 		this.ctx = ctx;
-		this.getThinkingLevel = getThinkingLevel;
 		let cwd = process.cwd();
 		try {
 			cwd = ctx.cwd;
@@ -288,9 +285,7 @@ class BoxedEditor extends CustomEditor {
 			this.fallbackUiTheme = undefined;
 		}
 
-		// Pi copies borderColor from defaultEditor after the custom editor is created, which
-		// can race with startup's updateEditorBorderColor(). Resolve the color from the live
-		// thinking level on every access instead of trusting the copied callback.
+		// Pi reassigns borderColor on thinking changes. Keep its callback only as a fallback.
 		Object.defineProperty(this, "borderColor", {
 			configurable: true,
 			enumerable: true,
@@ -342,35 +337,19 @@ class BoxedEditor extends CustomEditor {
 	private currentFullTheme(): Theme | undefined {
 		try {
 			const thm = this.ctx.ui.theme;
-			if (thm && typeof thm.getThinkingBorderColor === "function") return thm;
+			if (typeof thm?.fg === "function") return thm;
 		} catch {
 			// Stale ctx after reload/session replacement.
 		}
 		return this.fallbackUiTheme;
 	}
 
-	private currentThinkingLevel(): ReturnType<ExtensionAPI["getThinkingLevel"]> {
-		try {
-			const level = this.getThinkingLevel?.();
-			if (typeof level === "string") return level;
-		} catch {
-			// Fall through to the context snapshot.
-		}
-		try {
-			const level = this.ctx.thinkingLevel;
-			if (typeof level === "string") return level;
-		} catch {
-			// Stale ctx after reload/session replacement.
-		}
-		return "off";
-	}
-
 	private paintBorder(text: string): string {
 		const thm = this.currentFullTheme();
-		if (thm && typeof thm.getThinkingBorderColor === "function") {
+		if (thm) {
 			try {
 				if (this.getText().trimStart().startsWith("!")) return thm.getBashModeBorderColor()(text);
-				return thm.getThinkingBorderColor(this.currentThinkingLevel())(text);
+				return thm.fg("dim", text);
 			} catch {
 				// Fall back to the assigned callback below.
 			}
@@ -531,7 +510,7 @@ class BoxedEditor extends CustomEditor {
 		const thm = this.currentTheme();
 		const b = (s: string) => this.borderColor(s);
 		const isBash = this.getText().trimStart().startsWith("!");
-		const promptGlyph = isBash ? thm.fg("bashMode", "$") : thm.fg("accent", ">");
+		const promptGlyph = isBash ? thm.fg("bashMode", "$") : thm.fg("accent", "❯");
 		const firstPrefix = `${b("│")} ${promptGlyph} `;
 		const contPrefix = `${b("│")}   `;
 		const rightSuffix = ` ${b("│")}`;
@@ -581,7 +560,7 @@ export default function boxedEditorExtension(pi: ExtensionAPI): void {
 		if (ctx.mode !== "tui") return;
 		ctx.ui.setEditorComponent(
 			(tui, theme, keybindings) =>
-				new BoxedEditor(tui, theme, keybindings, ctx, () => pi.getThinkingLevel()),
+				new BoxedEditor(tui, theme, keybindings, ctx),
 		);
 	});
 

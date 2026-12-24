@@ -59,6 +59,20 @@ try {
   ctx.ui.setEditorComponent('powerline');
   await result.extensions[1].handlers.get('resources_discover')[0]({},ctx);
   assert.equal(typeof editor,'function');
+  const fg = (key,s) => `\x1b[${({dim:90,accent:36,bashMode:33})[key] ?? 37}m${s}\x1b[0m`;
+  ctx.ui.theme = {fg,getBashModeBorderColor:()=>s=>fg('bashMode',s)};
+  const box = editor({terminal:{rows:24},requestRender(){}},{borderColor:s=>s},{});
+  for (const level of ['off','minimal','low','medium','high','xhigh','max']) {
+    ctx.thinkingLevel = level;
+    box.borderColor = s => `unexpected-${level}-${s}`;
+    const lines = box.render(40);
+    assert.ok(lines[0].startsWith('\x1b[90m╭'));
+    assert.ok(lines[1].startsWith(`${fg('dim','│')} ${fg('accent','❯')} `));
+    assert.ok(lines.every(line=>visibleWidth(line)===40));
+  }
+  box.setText('!pwd');
+  assert.ok(box.render(40)[1].startsWith(`${fg('bashMode','│')} ${fg('bashMode','$')} `));
+  ctx.thinkingLevel = 'high';
   const run=async(...steps)=>{choices=steps;screens=[];await menu('',ctx);assert.deepEqual(choices,[]);};
   const esc='\x1b', enter='\r';
   await run(enter,esc,esc);
