@@ -107,6 +107,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert load() == before_invalid
     assert not (agent / "settings.json.lock").exists()
 
+    settings.unlink()
+    catalog.unlink()
+    runtime = ("--model", "local/team/model", "--window", "32768")
+    sync(*runtime, "--budget", "60", "9000")
+    assert not settings.exists()
+    sync("--apply", *runtime, "--budget", "60", "9000")
+    assert settings.stat().st_mode & 0o777 == 0o600
+    saved = load()
+    assert saved == {"compaction": {"modelOverrides": {"local/team/model": {
+        "reserveTokens": 13107, "keepRecentTokens": 9000}}}}
+    sync("--apply", *runtime, "--budget", "60", "9831", ok=False)
+    sync("--apply", "--model", astra, "--window", "128000", "--reset", ok=False)
+    sync("--apply", "--model", "local/team/model", "--window", "0", "--reset", ok=False)
+    assert load() == saved
+
 seed = json.loads((root / "pi/settings.json").read_text())
 for model, reserve in [("magpie/codex/gpt-6.2-sol", 225000), ("magpie/codex/gpt-6.3-astra", 392400)]:
     assert seed["compaction"]["modelOverrides"][model]["reserveTokens"] == reserve

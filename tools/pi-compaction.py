@@ -114,8 +114,9 @@ def plan(settings, windows):
 
 def write_settings(path, settings):
     # Replace the target atomically while preserving an existing settings symlink and its mode.
-    target = path.resolve(strict=True)
-    mode = stat.S_IMODE(target.stat().st_mode)
+    create = not path.exists() and not path.is_symlink()
+    target = path if create else path.resolve(strict=True)
+    mode = 0o600 if create else stat.S_IMODE(target.stat().st_mode)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
                                      prefix=f".{target.name}.", delete=False) as staged:
         temporary = Path(staged.name)
@@ -125,27 +126,28 @@ def write_settings(path, settings):
             staged.write("\n")
             staged.flush()
             os.fsync(staged.fileno())
-            os.replace(temporary, target)
+            if create:
+                os.link(temporary, target)
+            else:
+                os.replace(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)
 
 
 def configure(settings, windows, args):
-    notices = mapping(settings.setdefault("notices", {}), "notices")
-    notices.setdefault("compactionCosts", True)
-    compaction = mapping(settings.setdefault("compaction", {}), "compaction")
     if args.auto:
-        compaction["enabled"] = args.auto == "on"
+        mapping(settings.setdefault("compaction", {}), "compaction")["enabled"] = args.auto == "on"
     if args.costs:
-        notices["compactionCosts"] = args.costs == "on"
+        mapping(settings.setdefault("notices", {}), "notices")["compactionCosts"] = args.costs == "on"
     if args.summary:
         settings["mycfgContextSummary"] = args.summary
     if args.model:
         window = windows.get(args.model)
         if not valid_window(window):
             raise ValueError("模型窗口不可用")
-        overrides = mapping(compaction.setdefault("modelOverrides", {}), "modelOverrides")
-        mapping(settings.setdefault(GENERATED, {}), GENERATED).pop(args.model, None)
+        compaction = mapping(settings.get("compaction", {}), "compaction")
+        overrides = mapping(compaction.get("modelOverrides", {}), "modelOverrides")
+        mapping(settings.get(GENERATED, {}), GENERATED).pop(args.model, None)
         if args.reset:
             overrides.pop(args.model, None)
         else:
@@ -153,6 +155,8 @@ def configure(settings, windows, args):
             if not 10 <= percent <= 95 or keep < 0 or budget(window, percent, keep)["keepRecentTokens"] != keep:
                 raise ValueError("触发比例应为 10–95，保留量不得超过触发点的一半")
             overrides[args.model] = budget(window, percent, keep)
+            compaction["modelOverrides"] = overrides
+            settings["compaction"] = compaction
 
 
 def refresh(agent_dir, args):
@@ -163,17 +167,18 @@ def refresh(agent_dir, args):
         # pi-coding-agent also uses a settings.json.lock directory for settings writes.
         lock.mkdir(mode=0o700)
     try:
-        # A fixed summarizer may come from any registered provider, even without Magpie.
-        if args.summary and not (args.model or args.auto or args.costs):
-            settings = read_config(settings_path)
-            if settings.get("mycfgContextSummary") == args.summary:
+        # Pi's built-in and extension models need not appear in models.json.
+        if args.window is not None or (not args.model and (args.summary or args.auto or args.costs)):
+            original = read_config(settings_path) if settings_path.exists() else {}
+            settings = json.loads(json.dumps(original))
+            configure(settings, {args.model: args.window}, args)
+            if settings == original:
                 print("Pi 压缩配置已是最新。")
             elif apply:
-                settings["mycfgContextSummary"] = args.summary
                 write_settings(settings_path, settings)
-                print("已更新摘要设置。")
+                print("已更新 Pi 压缩配置。")
             else:
-                print("预览完成。加 --apply 保存摘要设置。")
+                print("预览完成。加 --apply 保存 Pi 压缩配置。")
             return
         catalog_path = agent_dir / "models.json"
         snapshot = catalog_path.stat()
@@ -189,6 +194,7 @@ def refresh(agent_dir, args):
             raise ValueError("Magpie 目录没有有效的 contextWindow，保留已有覆盖")
         original = read_config(settings_path)
         settings = json.loads(json.dumps(original))
+        mapping(settings.setdefault("notices", {}), "notices").setdefault("compactionCosts", True)
         configure(settings, windows, args)
         updated, changes, warnings = plan(settings, windows)
         for warning in warnings:
@@ -221,6 +227,7 @@ def main():
     parser.add_argument("--costs", choices=("on", "off"))
     parser.add_argument("--summary", metavar="native|structured|provider/model")
     parser.add_argument("--model")
+    parser.add_argument("--window", type=int, help="非 Magpie 模型在 Pi 中的实际上下文窗口")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--budget", nargs=2, type=int, metavar=("PERCENT", "KEEP"))
     group.add_argument("--reset", action="store_true")
@@ -231,6 +238,10 @@ def main():
             parser.error("--summary requires native, structured or provider/model")
     if bool(args.model) != bool(args.budget or args.reset):
         parser.error("--model requires --budget or --reset")
+    if args.window is not None:
+        provider, _, model = (args.model or "").partition("/")
+        if not provider or not model or provider == PROVIDER or not args.model.isprintable():
+            parser.error("--window requires a non-Magpie --model provider/model")
     try:
         refresh(args.agent_dir.expanduser().absolute(), args)
     except FileExistsError:

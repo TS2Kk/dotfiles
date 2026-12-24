@@ -126,6 +126,27 @@ try {
   assert.ok((await before(event,ctx)).compaction);
   assert.equal(calls.at(-1).m.id,model.id);
   assert.equal(calls.at(-1).opts.reasoning,'high');
+
+  const prior = read();
+  rmSync(join(dir,'models.json'));
+  ctx.model = {...extra,contextWindow:128000};
+  await handler('session_start')({},ctx);
+  await run('jj\r','75\r16000\r\r',esc);
+  assert.doesNotMatch(screens[0],/同步模型目录/);
+  assert.match(screens.at(-1),/75%  \/  16,000/);
+  const key = 'another/team/new-model';
+  assert.deepEqual(read().compaction.modelOverrides[key],{reserveTokens:32000,keepRecentTokens:16000});
+  assert.equal(read().mycfgCompactionGenerated[key],undefined);
+  await run('jj\r','k\r','j\r',esc);
+  assert.deepEqual(read(),prior);
+  save({});
+  await run('j\r',esc);
+  assert.deepEqual(read(),{compaction:{enabled:false}});
+  await run('jjj\r',esc);
+  assert.equal(read().notices.compactionCosts,true);
+  ctx.model = {...extra,contextWindow:0};
+  await run('jj\r',esc);
+  assert.match(notifications.at(-1),/窗口不可用/);
 } finally { rmSync(dir,{recursive:true,force:true}); }
 JS
 pass 'Pi /ctx 设置、跨上游确认、原生切分、用量、取消及回退'

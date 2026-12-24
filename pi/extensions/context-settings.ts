@@ -301,6 +301,7 @@ export default function contextSettings(pi: ExtensionAPI) {
 				const percent = window ? Math.round(100 * (1 - (entry?.reserveTokens ?? cfg?.reserveTokens ?? 16384) / window)) : 0;
 				const keep = entry?.keepRecentTokens ?? cfg?.keepRecentTokens ?? 20000;
 				const mode = summaryMode(ctx);
+				const magpie = model?.provider === "magpie";
 				const choice = await panel(ctx, "上下文", [
 					["压缩模型", mode === "native" ? "跟随主会话" : mode === "structured" ? "跟随主会话 · 结构化" : mode,
 						"仅用于全局会话摘要 · 指定模型优先使用 low，失败回退原生压缩"],
@@ -308,7 +309,7 @@ export default function contextSettings(pi: ExtensionAPI) {
 					["压缩预算", window ? percent + "%  /  " + number(keep) : "—", "触发比例 / 近期保留 tokens · 重启生效"],
 					["成本提示", global.notices?.compactionCosts ? "开" : "关", "显示压缩及分支摘要费用 · 重启生效"],
 					["压缩记录", "›", "查看本分支最近五次压缩"],
-					["同步模型目录", "›", "按 Magpie 本地目录更新预算，保留手动设置"],
+					...(magpie ? [["同步模型目录", "›", "按 Magpie 本地目录更新预算，保留手动设置"] as Row] : []),
 				], { start, root: true, info: usageLines(pi, ctx, global) });
 				if (!choice) return;
 				start = choice.index;
@@ -318,11 +319,12 @@ export default function contextSettings(pi: ExtensionAPI) {
 				if (start === 4) await showHistory(ctx, last);
 				if (start === 5) await sync(ctx, [], true);
 				if (start !== 2) continue;
-				if (model?.provider !== "magpie") {
-					ctx.ui.notify("仅支持 Magpie 目录中的模型", "warning");
+				if (!model || !Number.isSafeInteger(window) || window < 2) {
+					ctx.ui.notify(model ? "模型窗口不可用" : "尚未选择对话模型", "warning");
 					continue;
 				}
 				const args = ["--model", id];
+				if (!magpie) args.push("--window", String(window));
 				let hint = "直接输入数字，Enter 切换到下一项";
 				let fields = [String(percent), String(keep)];
 				let field = 0;
@@ -330,7 +332,7 @@ export default function contextSettings(pi: ExtensionAPI) {
 					const budget = await panel(ctx, "压缩预算", [
 						["触发比例 (%)", fields[0], hint], ["近期保留 (tokens)", fields[1], hint],
 						["保存", "", "全局模型预算 · 重启生效"],
-						["恢复默认", "", "移除手动覆盖，恢复分档策略"],
+						["恢复默认", "", magpie ? "移除手动覆盖，恢复分档策略" : "移除当前模型覆盖，跟随 Pi 全局预算"],
 					], { start: field, numeric: 2, info: [model.id + " · " + number(window)] });
 					if (!budget) break;
 					fields = budget.values.slice(0, 2);
