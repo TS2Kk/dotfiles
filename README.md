@@ -69,7 +69,7 @@ Hyprland（`Super` 即 `Mod`，定义在 [`hypr/binds.lua`](hypr/binds.lua)）�
 | `Mod+,` / `Mod+.` | 将窗口并入当前列 / 弹出当前列（`scrolling` 布局） |
 | `Mod+[` / `Mod+]` | 智能并入或弹出左/右相邻列（`scrolling` 布局） |
 | `Mod+R` / `Mod+Shift+R` | 切换下/上一个列宽预设（`scrolling`）；`Mod+R` 在 `dwindle` 切分割、`master` 交换主窗 |
-| `Mod+F` / `Mod+Shift+F` / `Mod+Ctrl+F` | 最大化 / 全屏 / 扩展列宽至可用空间（`scrolling`） |
+| `Mod+F` / `Mod+Shift+F` / `Mod+Ctrl+F` | 最大化 / 全屏 / 扩展列宽至可用空间（`scrolling`）。允许应用激活窗口，忽略应用发起的最大化请求（含标题栏按钮），保留 F11 和视频全屏。 |
 | `Mod+C` / `Mod+Ctrl+C` | 居中当前浮窗或 `scrolling` 活动列 / 适配可见列（`scrolling`） |
 | `Mod+-` / `Mod+=`（加 `Shift` 调高度） | 增量缩小/放大宽度（浮窗及其他布局 ±40px，`scrolling` 平铺 ±10% 列宽）或高度（±40px），支持长按连发 |
 | `Mod+X` / `Mod+Shift+X` | 切换浮动 / 热切换新窗口默认浮动（居中）或平铺（含通知） |

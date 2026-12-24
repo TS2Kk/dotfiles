@@ -6,7 +6,7 @@ local M = {}
 hl.layer_rule({
     name = "noctalia-bar-blur",
     match = {
-        namespace = "^noctalia-bar(-|$)",
+        namespace = "^noctalia-bar(-.+)?$",
     },
     blur = true,
     xray = false,
@@ -94,14 +94,11 @@ hl.window_rule({
     xray = true,
 })
 
--- Ignore client-initiated maximize requests from terminals (Hyprland stock suppress-maximize-events pattern):
--- prevents Kitty's cached window-state="maximized" from trapping launches in a maximize loop
--- while preserving remember_window_size and manual Super+F maximize.
+-- Keep activation separate from maximization. Super+F still works, and
+-- client fullscreen requests (F11, video) remain available.
 hl.window_rule({
-    name = "terminal-suppress-maximize",
-    match = {
-        class = "^(kitty|Alacritty)$",
-    },
+    name = "suppress-maximize-events",
+    match = { class = ".*" },
     suppress_event = "maximize",
 })
 
