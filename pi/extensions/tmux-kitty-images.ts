@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
 	type Component,
+	Image,
 	getCellDimensions,
 	getImageDimensions,
 	getPngDimensions,
@@ -31,12 +32,16 @@ const MAX_UPLOADED_IDS = 64;
 const KITTY_CHUNK_SIZE = 4096;
 const KITTY_PLACEHOLDER = "\u{10EEEE}";
 
-// Kitty official row/column combining diacritics (indices 0..31 from rowcolumn-diacritics.txt)
+// Kitty rowcolumn-diacritics.txt indices 0..63, including Pi's default 60-column previews.
 const KITTY_DIACRITICS = [
 	"\u0305", "\u030D", "\u030E", "\u0310", "\u0312", "\u033D", "\u033E", "\u033F",
 	"\u0346", "\u034A", "\u034B", "\u034C", "\u0350", "\u0351", "\u0352", "\u0357",
 	"\u035B", "\u0363", "\u0364", "\u0365", "\u0366", "\u0367", "\u0368", "\u0369",
 	"\u036A", "\u036B", "\u036C", "\u036D", "\u036E", "\u036F", "\u0483", "\u0484",
+	"\u0485", "\u0486", "\u0487", "\u0592", "\u0593", "\u0594", "\u0595", "\u0597",
+	"\u0598", "\u0599", "\u059C", "\u059D", "\u059E", "\u059F", "\u05A0", "\u05A1",
+	"\u05A8", "\u05A9", "\u05AB", "\u05AC", "\u05AF", "\u05C4", "\u0610", "\u0611",
+	"\u0612", "\u0613", "\u0614", "\u0615", "\u0616", "\u0617", "\u0657", "\u0658",
 ] as const;
 
 const DRAFT_THUMB_ROWS = 4;
@@ -121,7 +126,7 @@ function getImageRegistry(): PastedImageRegistry {
 
 function allocateKitty24BitId(): number {
 	const g = globalThis as Record<symbol, unknown>;
-	let next = typeof g[KITTY_ID_COUNTER_SYM] === "number" ? (g[KITTY_ID_COUNTER_SYM] as number) : 0x100001;
+	let next = typeof g[KITTY_ID_COUNTER_SYM] === "number" ? (g[KITTY_ID_COUNTER_SYM] as number) : 1 + Math.floor(Math.random() * 0xfefefd);
 	if (next >= 0xfefefe) next = 0x100001;
 	g[KITTY_ID_COUNTER_SYM] = next + 1;
 	return next;
@@ -261,6 +266,52 @@ function buildPlaceholderRow(imageId: number, row: number, cols: number): string
 		cells += `${KITTY_PLACEHOLDER}${rowDia}${colDia}`;
 	}
 	return `\x1b[38;2;${r};${g};${b}m${cells}\x1b[39m`;
+}
+
+// Tool results append Pi's Image component outside the tool renderer. A normal
+// Kitty placement escapes tmux's pane coordinates. Upload a virtual placement
+// instead and let tmux position, clip and scroll its cells with the text.
+function installPaneImages(): () => void {
+	const original = Image.prototype.render;
+	const cache = new WeakMap<Image, { sequence: string; lines: string[]; id: number }>();
+	const ids = new Set<number>();
+	function release(id: number): void {
+		if (!ids.delete(id)) return;
+		writeKittyCommand(`\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`);
+	}
+	const collected = new FinalizationRegistry<number>(release);
+	function render(this: Image, width: number): readonly string[] {
+		// Pi reserves two columns. Fit custom wide previews into the coordinate table.
+		const native = original.call(this, Math.min(width, KITTY_DIACRITICS.length + 2));
+		const sequence = native[0];
+		if (!sequence?.startsWith("\x1b_Ga=T,")) return native;
+		const previous = cache.get(this);
+		if (previous?.sequence === sequence) return previous.lines;
+		const header = sequence.slice(0, sequence.indexOf(";"));
+		const cols = Number(/,c=(\d+)(?:,|$)/.exec(header)?.[1]);
+		const rows = native.length;
+		if (!cols || cols > KITTY_DIACRITICS.length || rows > KITTY_DIACRITICS.length || !/,i=\d+/.test(header)) {
+			return [truncateToWidth("[Image]", width)];
+		}
+		if (previous) {
+			collected.unregister(this);
+			release(previous.id);
+		}
+		const id = allocateKitty24BitId();
+		// Preserve Pi's PNG transcoding and chunk boundaries. Only the first APC has controls.
+		const virtual = header.replace(/,i=\d+/, `,U=1,i=${id}`);
+		writeKittyCommand(virtual + sequence.slice(header.length));
+		ids.add(id);
+		collected.register(this, id, this);
+		const lines = Array.from({ length: rows }, (_, row) => buildPlaceholderRow(id, row, cols));
+		cache.set(this, { sequence, lines, id });
+		return lines;
+	}
+	Image.prototype.render = render;
+	return () => {
+		if (Image.prototype.render === render) Image.prototype.render = original;
+		for (const id of ids) release(id);
+	};
 }
 
 function computeThumbGridSize(
@@ -617,8 +668,12 @@ export default function tmuxKittyImagesExtension(pi: ExtensionAPI): void {
 		void syncDraftPreviewWidget();
 	};
 
+	let restorePaneImages: (() => void) | undefined;
 	pi.on("session_start", (_event, ctx) => {
 		installTmuxKittyPassthrough();
+		if (ctx.mode === "tui" && isRunningInTmux() && isKittyOuterTerminal() && process.env.PI_IMAGE_PROTOCOL?.toLowerCase() === "kitty") {
+			restorePaneImages ??= installPaneImages();
+		}
 		activeCtx = ctx;
 		getImageRegistry().listeners.add(onRegistryChange);
 		void syncDraftPreviewWidget();
@@ -631,6 +686,8 @@ export default function tmuxKittyImagesExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", () => {
+		restorePaneImages?.();
+		restorePaneImages = undefined;
 		draftSyncGeneration++;
 		getImageRegistry().listeners.delete(onRegistryChange);
 		activeCtx = undefined;
