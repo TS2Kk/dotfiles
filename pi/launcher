@@ -1,0 +1,43 @@
+#!/bin/bash
+# Restore only defaults supplied by this launcher when a nested CLI starts.
+if [[ ${MYCFG_PI_OFFLINE-} == 1 ]]; then
+    unset PI_OFFLINE MYCFG_PI_OFFLINE
+fi
+if [[ ${MYCFG_PI_SKIP_CHECK-} == 1 ]]; then
+    unset PI_SKIP_VERSION_CHECK MYCFG_PI_SKIP_CHECK
+fi
+if [[ ! -t 0 || ! -t 1 ]]; then
+    exec /usr/bin/pi "$@"
+fi
+args=("$@")
+while [[ ${args[0]-} == --agent-dir && ${#args[@]} -ge 2 ]]; do
+    args=("${args[@]:2}")
+done
+case ${args[0]-} in
+    update|install|remove|uninstall|list|config|auth) exec /usr/bin/pi "$@" ;;
+esac
+
+# Jiti resolves its cache as os.tmpdir()/jiti. Keep other temp files volatile.
+private_dir() {
+    mkdir -m 700 -- "$1" 2>/dev/null ||
+        [[ -d $1 && ! -L $1 && -O $1 && $(stat -c %a -- "$1") == 700 && -w $1 ]]
+}
+cache_root=${XDG_CACHE_HOME:-$HOME/.cache}
+cache=$cache_root/pi/jiti
+runtime=${XDG_RUNTIME_DIR:-/tmp}/pi-tmp-$UID
+if [[ $cache == /* && $runtime == /* ]] && private_dir "$runtime" &&
+   (umask 077; mkdir -p -- "$cache_root") &&
+   private_dir "$cache_root/pi" && private_dir "$cache" &&
+   { ln -sT -- "$cache" "$runtime/jiti" 2>/dev/null || [[ $(readlink -- "$runtime/jiti") == "$cache" ]]; }; then
+    export TMPDIR=$runtime
+else
+    echo 'pi: 无法使用私有缓存目录，本次禁用 Jiti 文件缓存' >&2
+    export JITI_FS_CACHE=false
+fi
+case ${PI_OFFLINE,,} in
+    1|true|yes) ;;
+    *) export MYCFG_PI_OFFLINE=1 ;;
+esac
+[[ -n ${PI_SKIP_VERSION_CHECK-} ]] || export MYCFG_PI_SKIP_CHECK=1
+export PI_OFFLINE=1
+exec /usr/bin/pi "$@"

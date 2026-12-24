@@ -49,6 +49,7 @@ tmux/.tmux.conf	~/.config/tmux/.tmux.conf	user	oh-my-tmux 上游主文件，别�
 tmux/.tmux.conf.local	~/.config/tmux/.tmux.conf.local	user	本地自定义（前缀 Ctrl+x 兼容 Ctrl+b，开启 extended-keys 与无前缀高频快捷键）
 tmux/tmux.sh	~/.config/tmux/tmux.sh	user	旧的开机自启脚本（当前未启用）
 nvim/	~/.config/nvim/	user	lazy.nvim + 原生 LSP
+pi/launcher	~/.local/bin/pi	user	Pi 终端启动器，持久化 Jiti 缓存并关闭启动更新检查
 pi/AGENTS.md	~/.pi/agent/AGENTS.md	user	Pi Agent 全局工作纪律、工具协作与安全红线
 pi/APPEND_SYSTEM.md	~/.pi/agent/APPEND_SYSTEM.md	user	Pi Agent 常驻系统提示行为内核（证据分级、验证门禁、两击熔断与不可信数据隔离）
 pi/keybindings.json	~/.pi/agent/keybindings.json	user	Pi Agent 快捷键配置（避开本机 tmux/Kitty 占用键位）

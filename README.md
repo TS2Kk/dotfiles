@@ -181,6 +181,12 @@ greetd 的两个文件（`/etc/greetd/config.toml`、`/etc/pam.d/greetd`）装�
 
 ## Pi Agent
 
+### 终端启动
+
+`./install.sh --apply --pi` 会将 `pi/launcher` 安装为 `~/.local/bin/pi`，要求系统 Pi 位于 `/usr/bin/pi`。已有终端若仍命中旧路径，运行 `rehash`（Zsh）或 `hash -r`（Bash），再用 `command -v pi` 确认。
+
+终端启动时，Pi 和子进程使用私有临时目录，只有 `jiti` 子目录链接到 `${XDG_CACHE_HOME:-$HOME/.cache}/pi/jiti`。首次启动或扩展更新后会生成缓存。缓存目录权限不合要求或链接冲突时会警告并禁用当次 Jiti 文件缓存。`PI_OFFLINE=1` 关闭启动版本检查、包更新检查和官方模型目录刷新，也会限制缺失工具和包的自动下载。模型对话仍可联网。手动 `pi update`、`pi install` 以及非终端调用直接使用系统 CLI。需要原始启动行为时可运行 `/usr/bin/pi`。
+
 ### 单独更新 Pi 界面扩展
 
 在可信的本地 checkout 中，用个人终端执行 `./install.sh --pi-ui=nvim-sidebar --apply`。脚本先显示实机与仓库的差异，输入 `nvim-sidebar` 确认，其他输入取消。去掉 `--apply` 可只预览。也支持 `boxed-editor`、`hermes-header` 和 `turn-metrics`，每次选一个。更新前仍需审查和测试，界面扩展也能执行代码。
