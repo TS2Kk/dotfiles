@@ -668,6 +668,43 @@ try {
 	assert.ok(liveLines.includes("✓ read") && liveLines.includes("pi/settings.json"), "card shows completed tool step with ✓");
 	assert.ok(liveLines.includes("grep") && liveLines.includes("subagents"), "card shows in-flight tool step");
 
+	assert.ok(bgState.interval, 'live background card polls');
+	const liveAgent = mockAgents.shift();
+	await new Promise(resolve => setTimeout(resolve, 220));
+	assert.equal(bgState.interval, undefined, 'lost record stops polling without another render');
+	assert.match(viewComp.render(96).map(stripAnsi).join('\n'), /状态未知/);
+	mockAgents.unshift(liveAgent);
+	liveAgent.status = 'queued';
+	assert.match(viewComp.render(96).map(stripAnsi).join('\n'), /排队/);
+
+	// Replaying a dispatch receipt alone must never start a background polling loop.
+	const historyCtrl = new SubagentPreviewController(agentDir, () => controlsCfg);
+	const history = createSubagentToolRenderers(historyCtrl, () => controlsCfg);
+	const replay = (agentId) => {
+		const ctx = { ...bgCtx, state: {} };
+		const card = history.renderCall(ctx.args, theme, ctx);
+		history.renderResult({ content: [], details: { status: 'background', agentId } },
+			{ expanded: false, isPartial: false }, theme, ctx);
+		const text = card.render(96).map(stripAnsi).join('\n');
+		assert.equal(ctx.state.interval, undefined, 'history must not poll');
+		assert.doesNotMatch(text, /运行中|thinking…/);
+		return text;
+	};
+	assert.match(replay('missing'), /状态未知/);
+	const entry = (id, status, result) => ({ type: 'custom', customType: 'subagents:record',
+		data: { id, status, result, startedAt: 1000, completedAt: 9800, toolUses: 3 } });
+	historyCtrl.restoreBranch({ sessionManager: { getBranch: () => [
+		entry('old','error'), entry('old','completed','已通过审查'), entry('bad','error'),
+		entry('stop','stopped'), entry('missing','running'),
+	] } });
+	assert.match(replay('old'), /已通过审查/);
+	assert.match(replay('bad'), /失败/);
+	assert.match(replay('stop'), /已中止/);
+	assert.match(replay('missing'), /状态未知/);
+	historyCtrl.restoreBranch({ sessionManager: { getBranch: () => [] } });
+	assert.match(replay('old'), /状态未知/);
+	historyCtrl.detach();
+
 	// When background agent completes, inline card keeps recent 3 tool steps + hairline + multi-line result conclusion
 	mockAgents[0].status = "completed";
 	mockAgents[0].completedAt = Date.now();

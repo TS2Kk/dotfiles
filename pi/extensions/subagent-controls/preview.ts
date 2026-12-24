@@ -41,7 +41,17 @@ const RESULT_EXPANDED_LINES = 60;
 const ERROR_LINGER_TURNS = 2;
 const COMPLETE_LINGER_TURNS = 1;
 
-type RunPhase = "pending" | "queued" | "running" | "success" | "warning" | "error";
+type RunPhase = "pending" | "queued" | "running" | "success" | "warning" | "error" | "unknown";
+
+interface AgentOutcome {
+	status: string;
+	result?: string;
+	error?: string;
+	startedAt?: number;
+	completedAt?: number;
+	toolUses?: number;
+	turnBudget?: SubagentTurnBudget;
+}
 
 export interface AgentToolDetailsLike {
 	displayName?: string;
@@ -151,6 +161,7 @@ function roleColor(type: string): ThemeColor {
 }
 
 function phaseRailColor(phase: RunPhase): ThemeColor {
+	if (phase === "unknown") return "dim";
 	if (phase === "error") return "error";
 	if (phase === "warning") return "warning";
 	if (phase === "success") return "success";
@@ -422,17 +433,8 @@ export class SubagentPreviewController {
 	private readonly activeForegroundCalls = new Map<string, ActiveToolCallEntry>();
 	private readonly settledForegroundCalls = new Map<string, ActiveToolCallEntry>();
 	private readonly latestUpdatesByAgentId = new Map<string, string>();
-	private readonly eventStatusByAgentId = new Map<
-		string,
-		{
-			status: string;
-			result?: string;
-			error?: string;
-			completedAt: number;
-			toolUses?: number;
-			turnBudget?: SubagentTurnBudget;
-		}
-	>();
+	private readonly eventStatusByAgentId = new Map<string, AgentOutcome>();
+	private readonly branchOutcomes = new Map<string, AgentOutcome>();
 	private readonly finishedTurnAge = new Map<string, number>();
 	private readonly cardInvalidators = new Set<() => void>();
 
@@ -458,7 +460,28 @@ export class SubagentPreviewController {
 		this.refreshLiveUI();
 	}
 
+	// pi-subagents persists terminal runs in the parent branch. A resumed ID can occur twice.
+	restoreBranch(ctx: ExtensionContext): void {
+		this.branchOutcomes.clear();
+		for (const entry of ctx.sessionManager?.getBranch?.() ?? []) {
+			if (entry.type !== "custom" || entry.customType !== "subagents:record") continue;
+			const data = entry.data as Record<string, unknown> | undefined;
+			if (!data || typeof data.id !== "string" || typeof data.status !== "string" ||
+				!["completed", "aborted", "stopped", "error"].includes(data.status)) continue;
+			this.branchOutcomes.set(data.id, {
+				status: data.status,
+				result: typeof data.result === "string" ? data.result : undefined,
+				error: typeof data.error === "string" ? data.error : undefined,
+				startedAt: typeof data.startedAt === "number" ? data.startedAt : undefined,
+				completedAt: typeof data.completedAt === "number" ? data.completedAt : undefined,
+				toolUses: typeof data.toolUses === "number" ? data.toolUses : undefined,
+				turnBudget: data.turnBudget && typeof data.turnBudget === "object" ? data.turnBudget as SubagentTurnBudget : undefined,
+			});
+		}
+	}
+
 	detach(): void {
+		this.branchOutcomes.clear();
 		this.stopWidgetTimer();
 		this.clearWidget();
 		this.activeForegroundCalls.clear();
@@ -617,6 +640,7 @@ export class SubagentPreviewController {
 				if (channel === "subagents:started" || channel === "subagents:resuming") {
 					this.finishedTurnAge.delete(p.id);
 					this.eventStatusByAgentId.delete(p.id);
+					this.branchOutcomes.delete(p.id);
 				}
 				if (channel === "subagents:update" && typeof p.message === "string") {
 					this.latestUpdatesByAgentId.set(p.id, cleanSingleLine(p.message, 120));
@@ -658,18 +682,9 @@ export class SubagentPreviewController {
 		return this.latestUpdatesByAgentId.get(agentId);
 	}
 
-	getEventStatus(agentId: string | undefined):
-		| {
-				status: string;
-				result?: string;
-				error?: string;
-				completedAt: number;
-				toolUses?: number;
-				turnBudget?: SubagentTurnBudget;
-		  }
-		| undefined {
+	getEventStatus(agentId: string | undefined): AgentOutcome | undefined {
 		if (!agentId) return undefined;
-		return this.eventStatusByAgentId.get(agentId);
+		return this.eventStatusByAgentId.get(agentId) ?? this.branchOutcomes.get(agentId);
 	}
 
 	private shouldShowFinished(key: string, status: string): boolean {
@@ -1200,7 +1215,8 @@ class SubagentTimelineView implements Component {
 				? args.run_in_background
 				: Boolean(configured.runInBackground));
 
-		const record = this.controller.findMatchingRecord(
+		// Never attach a historical receipt without an ID to a different run with the same title.
+		const record = details?.status === "background" && !details.agentId ? undefined : this.controller.findMatchingRecord(
 			details?.agentId,
 			rawType,
 			description,
@@ -1220,7 +1236,8 @@ class SubagentTimelineView implements Component {
 		else if (effectiveStatus === "aborted" || effectiveStatus === "stopped" || wrappedUp) phase = "warning";
 		else if (effectiveStatus === "completed") phase = "success";
 		else if (effectiveStatus === "queued") phase = "queued";
-		else if (effectiveStatus === "running" || effectiveStatus === "background" || view.executionStarted) {
+		else if (effectiveStatus === "background") phase = "unknown";
+		else if (effectiveStatus === "running" || view.executionStarted) {
 			phase = "running";
 		} else {
 			phase = "pending";
@@ -1261,7 +1278,7 @@ class SubagentTimelineView implements Component {
 		const tokens = details?.tokens || formatTokenCount(record?.lifetimeUsage) || undefined;
 		const turnBudget = record?.turnBudget ?? eventStatus?.turnBudget ?? details?.turnBudget;
 
-		const startedAt = record?.startedAt ?? this.state.startedAt;
+		const startedAt = record?.startedAt ?? eventStatus?.startedAt ?? this.state.startedAt;
 		const completedAt = record?.completedAt ?? eventStatus?.completedAt ?? this.state.endedAt;
 		let elapsedMs: number | undefined;
 		if (record) {
@@ -1347,7 +1364,7 @@ class SubagentTimelineView implements Component {
 		const spinner = SPINNER_FRAMES[frameIdx];
 
 		const headIcon =
-			info.phase === "running"
+			info.phase === "unknown" ? "?" : info.phase === "running"
 				? theme.fg("accent", spinner)
 				: info.phase === "queued" || info.phase === "pending"
 					? theme.fg("muted", "◌")
@@ -1358,7 +1375,7 @@ class SubagentTimelineView implements Component {
 							: theme.fg("success", "✔");
 
 		const phaseLabel =
-			info.phase === "running"
+			info.phase === "unknown" ? "状态未知" : info.phase === "running"
 				? "运行中"
 				: info.phase === "queued"
 					? "排队"
@@ -1383,6 +1400,7 @@ class SubagentTimelineView implements Component {
 			(info.description ? ` ${theme.fg("text", info.description)}` : "");
 
 		const rightMetaParts: string[] = [];
+		const settledLabel = info.phase === "error" ? "失败" : info.phase === "warning" ? "已中止" : "已完成";
 		const isSettled = info.phase === "success" || info.phase === "warning" || info.phase === "error";
 		const shortModel = shortModelLabel(info.modelName);
 		if (shortModel) rightMetaParts.push(shortModel);
@@ -1395,6 +1413,11 @@ class SubagentTimelineView implements Component {
 
 		const rows: string[] = [];
 		rows.push(`${margin}${truncateToWidth(renderSplitRow(titleLeft, rightMeta, contentWidth), contentWidth, "…")}`);
+
+		if (info.phase === "unknown") {
+			pushRow(rows, theme.fg("dim", "未找到实时状态或历史结果"));
+			return rows;
+		}
 
 		// Minimal 2-line style (when user explicitly selects `minimal`)
 		if (cfg.previewStyle === "minimal" && !expanded) {
@@ -1411,9 +1434,7 @@ class SubagentTimelineView implements Component {
 					? cleanSingleLine(info.resultBody, 84)
 					: info.wrappedUp
 						? "已触及轮数上限并收尾"
-						: info.phase === "warning"
-							? "已中止"
-							: "已完成";
+						: settledLabel;
 				pushRow(
 					rows,
 					renderSplitRow(
@@ -1517,9 +1538,7 @@ class SubagentTimelineView implements Component {
 			} else {
 				const fallback = info.wrappedUp
 					? "已触及轮数上限并收尾"
-					: info.phase === "warning"
-						? "已中止"
-						: "已完成";
+					: settledLabel;
 				pushRow(rows, `${theme.fg("dim", fallback)}`);
 			}
 			return rows;
@@ -1573,18 +1592,14 @@ function tickCard(
 	controller: SubagentPreviewController,
 ): void {
 	const now = Date.now();
-	const details = state.result?.details;
-	const isBgActive =
-		details?.status === "background" &&
-		(() => {
-			const rec = controller.findMatchingRecord(details.agentId, details.subagentType, details.description, false);
-			const ev = controller.getEventStatus(details.agentId);
-			const status = rec?.status ?? ev?.status;
-			return !status || status === "running" || status === "queued";
-		})();
-	const running =
-		(context.executionStarted && context.isPartial && !context.isError) ||
-		isBgActive;
+	// A background receipt only confirms dispatch. Poll while the service reports a live run.
+	const backgroundActive = () => {
+		const details = state.result?.details;
+		if (details?.status !== "background" || !details.agentId) return false;
+		const record = controller.findMatchingRecord(details.agentId, details.subagentType, details.description, false);
+		return record?.status === "running" || record?.status === "queued";
+	};
+	const running = !context.isError && ((context.executionStarted && context.isPartial) || backgroundActive());
 
 	if (context.executionStarted && context.isPartial) state.startedAt ??= now;
 
@@ -1593,20 +1608,7 @@ function tickCard(
 			state.lastRenderAt = now;
 			state.interval = setInterval(() => {
 				const liveDetails = state.result?.details;
-				const stillBgRunning =
-					liveDetails?.status === "background" &&
-					(() => {
-						const rec = controller.findMatchingRecord(
-							liveDetails.agentId,
-							liveDetails.subagentType,
-							liveDetails.description,
-							false,
-						);
-						const ev = controller.getEventStatus(liveDetails.agentId);
-						const status = rec?.status ?? ev?.status;
-						return !status || status === "running" || status === "queued";
-					})();
-				if (stillBgRunning) {
+				if (backgroundActive()) {
 					state.invalidate?.();
 					return;
 				}
