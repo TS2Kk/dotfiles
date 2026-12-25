@@ -27,6 +27,38 @@ return {
     "folke/snacks.nvim",
     priority = 1000,
     lazy = false,
+    init = function()
+      vim.api.nvim_create_autocmd("FileType", {
+        pattern = "markdown",
+        callback = function(ev)
+          local buf = ev.buf
+          Snacks.image.terminal.detect(function()
+            if not vim.api.nvim_buf_is_loaded(buf) or vim.bo[buf].filetype ~= "markdown"
+              or vim.b[buf].snacks_image_attached or not Snacks.image.terminal.env().placeholders then
+              return
+            end
+            vim.b[buf].snacks_image_attached = true
+            -- Keep one listener per buffer. Snacks has no inline detach API.
+            local inline = Snacks.image.inline.new(buf)
+            local update = inline.update
+            local enabled = true
+            function inline:update()
+              if enabled then update(self) end
+            end
+            vim.keymap.set("n", "<leader>mi", function()
+              enabled = not enabled
+              if enabled then
+                inline:update()
+              else
+                Snacks.image.placement.clean(buf)
+                inline.imgs, inline.idx = {}, {}
+              end
+              vim.notify("Markdown images " .. (enabled and "on" or "off"))
+            end, { buffer = buf, desc = "Toggle Markdown images" })
+          end)
+        end,
+      })
+    end,
     opts = {
       bigfile = { enabled = true },
       bufdelete = { enabled = true },
@@ -59,6 +91,26 @@ return {
           { section = "keys", gap = 1, padding = 1 },
           { section = "startup" },
         },
+      },
+      image = {
+        enabled = true,
+        -- Obsidian links are relative to the vault, even in nested notes.
+        resolve = function(file, src)
+          local bare = not src:find("/", 1, true)
+          if file == "" or (not bare and not src:match("^附件/[^/]+$")) then return end
+          local vault = vim.fs.root(file, ".obsidian")
+          if not vault then return end
+          if bare then
+            local local_path = vim.fs.dirname(file) .. "/" .. src
+            if vim.fn.filereadable(local_path) == 1 then return local_path end
+            src = "附件/" .. src
+          end
+          local path = vault .. "/" .. src
+          if vim.fn.filereadable(path) == 1 then return path end
+        end,
+        -- Attach only to Markdown via the FileType callback above.
+        doc = { enabled = false, max_width = 80, max_height = 30, conceal = true },
+        math = { enabled = false },
       },
       indent = {
         enabled = true,
