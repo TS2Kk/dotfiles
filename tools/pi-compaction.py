@@ -188,12 +188,23 @@ def refresh(agent_dir, args):
         snapshot = catalog_path.stat()
         catalog = read_config(catalog_path)
         windows = catalog_windows(catalog)
-        migrate = windows.get(ASTRA) == 272_000
-        if migrate:
+        migrate_astra = windows.get(ASTRA) == 272_000
+        if migrate_astra:
             for row in catalog["providers"][PROVIDER]["models"]:
                 if row.get("type", "chat") == "chat" and f"{PROVIDER}/{row['id']}" == ASTRA:
                     row["contextWindow"] = windows[ASTRA] = 872_000
             print("Astra 272,000 → 872,000")
+        rainyun_grammar = 0
+        for row in catalog["providers"][PROVIDER]["models"]:
+            model_id = row.get("id")
+            compat = row.get("compat")
+            if (isinstance(model_id, str) and model_id.startswith("rainyun/")
+                    and isinstance(compat, dict) and compat.get("supportsOpenAIGrammarTools") is True):
+                compat["supportsOpenAIGrammarTools"] = False
+                rainyun_grammar += 1
+        if rainyun_grammar:
+            print(f"Rainyun 关闭 supportsOpenAIGrammarTools（{rainyun_grammar} 个模型）")
+        catalog_changed = migrate_astra or rainyun_grammar > 0
         if not any(map(valid_window, windows.values())):
             raise ValueError("Magpie 目录没有有效的 contextWindow，保留已有覆盖")
         original = read_config(settings_path)
@@ -209,12 +220,13 @@ def refresh(agent_dir, args):
             current = catalog_path.stat()
             if (snapshot.st_ino, snapshot.st_mtime_ns) != (current.st_ino, current.st_mtime_ns):
                 raise ValueError("模型目录已变化，请重新同步")
-            if migrate:
+            if catalog_changed:
                 write_settings(catalog_path, catalog)
-        if original == updated and not migrate:
+        if original == updated and not catalog_changed:
             print("Pi 压缩配置已是最新。")
         elif apply:
-            write_settings(settings_path, updated)
+            if original != updated:
+                write_settings(settings_path, updated)
             print("已更新 Pi 压缩配置。模型目录变化后请重启 Pi，使窗口和阈值一同更新。")
         else:
             print("预览完成。加 --apply 保存 Pi 压缩配置。")

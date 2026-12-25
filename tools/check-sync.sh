@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 按 MANIFEST.tsv 比对仓库与实机，只读，不改任何文件。
 # 用法：tools/check-sync.sh [过滤关键字]
-# 退出码 0 = 全部一致；1 = 有差异或实机缺失。
+# 退出码 0 = 必查项一致；1 = 有差异、实机缺失或必查项无法比对。
 set -u
 REPO="$(cd "$(dirname "$(realpath "$0")")/.." && pwd)"
 MANIFEST="$REPO/MANIFEST.tsv"
@@ -9,7 +9,7 @@ MANIFEST="$REPO/MANIFEST.tsv"
 source "$REPO/tools/lib/manifest.sh"
 filter="${1:-}"
 
-same=0; driftn=0; extran=0; diffn=0; missing=0
+same=0; driftn=0; extran=0; diffn=0; missing=0; errors=0; state_errors=0
 
 check_non_mirror_dir() {
   local src_dir="$1" dst_dir="$2"
@@ -96,7 +96,17 @@ while IFS= read -r line || [[ -n "$line" ]]; do
       check_non_mirror_dir "$REPO/${src%/}" "${dst_exp%/}"
     fi
   else
-    if cmp -s "$REPO/$src" "$dst_exp"; then
+    cmp_rc=0
+    cmp -s -- "$REPO/$src" "$dst_exp" || cmp_rc=$?
+    if (( cmp_rc > 1 )); then
+      if [[ "$cls" == state ]]; then
+        printf 'UNCHECKED %-48s -> %s (无法比对；运行时状态，不计失败)\n' "$src" "$dst_exp"
+        state_errors=$((state_errors+1))
+      else
+        printf 'ERROR     %-48s -> %s (无法比对，请检查读取权限和文件类型)\n' "$src" "$dst_exp"
+        errors=$((errors+1))
+      fi
+    elif (( cmp_rc == 0 )); then
       printf 'same      %-48s\n' "$src"
       same=$((same+1))
     elif [ "$cls" = "state" ]; then
@@ -110,5 +120,9 @@ while IFS= read -r line || [[ -n "$line" ]]; do
 done < "$MANIFEST"
 
 echo
+# 桌面维护页按固定格式解析最后一行，额外诊断单列。
+if (( errors || state_errors )); then
+  echo "无法比对 $errors / 状态未核验 $state_errors"
+fi
 echo "一致 $same / 状态漂移 $driftn / 实机额外 $extran / 有差异 $diffn / 实机缺失 $missing"
-[ "$diffn" -eq 0 ] && [ "$missing" -eq 0 ] || exit 1
+[ "$diffn" -eq 0 ] && [ "$missing" -eq 0 ] && [ "$errors" -eq 0 ] || exit 1

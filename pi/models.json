@@ -86,7 +86,7 @@
         {
           "api": "openai-responses",
           "compat": {
-            "supportsOpenAIGrammarTools": true,
+            "supportsOpenAIGrammarTools": false,
             "supportsStrictMode": true
           },
           "contextWindow": 1048576,
@@ -117,7 +117,7 @@
         {
           "api": "openai-responses",
           "compat": {
-            "supportsOpenAIGrammarTools": true,
+            "supportsOpenAIGrammarTools": false,
             "supportsStrictMode": true
           },
           "contextWindow": 1000000,
@@ -148,7 +148,7 @@
         {
           "api": "openai-responses",
           "compat": {
-            "supportsOpenAIGrammarTools": true,
+            "supportsOpenAIGrammarTools": false,
             "supportsStrictMode": true
           },
           "id": "rainyun/happywan-480p",
@@ -162,7 +162,7 @@
         {
           "api": "openai-responses",
           "compat": {
-            "supportsOpenAIGrammarTools": true,
+            "supportsOpenAIGrammarTools": false,
             "supportsStrictMode": true
           },
           "contextWindow": 1048576,
@@ -193,7 +193,7 @@
         {
           "api": "openai-responses",
           "compat": {
-            "supportsOpenAIGrammarTools": true,
+            "supportsOpenAIGrammarTools": false,
             "supportsStrictMode": true
           },
           "contextWindow": 1000000,
@@ -224,7 +224,7 @@
         {
           "api": "openai-responses",
           "compat": {
-            "supportsOpenAIGrammarTools": true,
+            "supportsOpenAIGrammarTools": false,
             "supportsStrictMode": true
           },
           "id": "rainyun/happywan-720p",
@@ -238,7 +238,7 @@
         {
           "api": "openai-responses",
           "compat": {
-            "supportsOpenAIGrammarTools": true,
+            "supportsOpenAIGrammarTools": false,
             "supportsStrictMode": true
           },
           "id": "rainyun/happywan",
@@ -252,7 +252,7 @@
         {
           "api": "openai-responses",
           "compat": {
-            "supportsOpenAIGrammarTools": true,
+            "supportsOpenAIGrammarTools": false,
             "supportsStrictMode": true
           },
           "id": "rainyun/happywan-1080p",
@@ -266,7 +266,7 @@
         {
           "api": "openai-responses",
           "compat": {
-            "supportsOpenAIGrammarTools": true,
+            "supportsOpenAIGrammarTools": false,
             "supportsStrictMode": true
           },
           "contextWindow": 1048576,
@@ -297,7 +297,7 @@
         {
           "api": "openai-responses",
           "compat": {
-            "supportsOpenAIGrammarTools": true,
+            "supportsOpenAIGrammarTools": false,
             "supportsStrictMode": true
           },
           "id": "rainyun/happywan-prime",
@@ -311,7 +311,7 @@
         {
           "api": "openai-responses",
           "compat": {
-            "supportsOpenAIGrammarTools": true,
+            "supportsOpenAIGrammarTools": false,
             "supportsStrictMode": true
           },
           "contextWindow": 1048576,

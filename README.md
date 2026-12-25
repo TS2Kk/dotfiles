@@ -195,7 +195,7 @@ greetd 的两个文件（`/etc/greetd/config.toml`、`/etc/pam.d/greetd`）装�
 
 ### 同步全部 Pi 文件
 
-只同步 Pi 时运行 `./install.sh --apply --pi`，完成后重启 Pi。已有运行设置和模型目录会保留，`--restore-state` 会重置这些文件。安装和 Magpie 交互会话启动时会同步压缩预算，并将 `magpie/codex/gpt-6.3-astra` 的旧 272,000 窗口迁移到 872,000，其他窗口保持原值。此迁移基于本机已开启的上游容量。Magpie 重新生成旧窗口后再次同步也会执行迁移。
+只同步 Pi 时运行 `./install.sh --apply --pi`，完成后重启 Pi。已有运行设置和模型目录会保留，`--restore-state` 会重置这些文件。安装和 Magpie 交互会话启动时会同步压缩预算，将 `magpie/codex/gpt-6.3-astra` 的旧 272,000 窗口迁移到 872,000（其他窗口保持原值，基于本机已开启的上游容量），并关闭 `rainyun/*` 的 `supportsOpenAIGrammarTools` 以避免 Rainyun 上游拒绝 `custom_tool_call`。Magpie 重新生成目录后再次同步也会重新应用这些修正。
 
 ### 上下文设置
 

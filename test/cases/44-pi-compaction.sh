@@ -85,13 +85,27 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "magpie/sol" not in load()["compaction"]["modelOverrides"]
     assert "magpie/small" in load()["compaction"]["modelOverrides"]
     before_invalid = load()
-    models(model("codex/gpt-6.3-astra", 272000, maxTokens=128000), model("rainyun/happywan-480p", None))
+    models(
+        model("codex/gpt-6.3-astra", 272000, maxTokens=128000, compat={"supportsOpenAIGrammarTools": True, "supportsStrictMode": True}),
+        model("rainyun/deepseek-v4.1-flash-1214", 1048576, compat={"supportsOpenAIGrammarTools": True, "supportsStrictMode": True}),
+        model("rainyun/happywan-480p", None, compat={"supportsOpenAIGrammarTools": True, "supportsStrictMode": True}),
+        model("auto/deepseek-v4.1-flash-1214", 1048576, compat={"supportsOpenAIGrammarTools": True, "supportsStrictMode": True}),
+    )
     astra = "magpie/codex/gpt-6.3-astra"
-    assert "479,600" in sync().stdout and load() == before_invalid
+    preview_migrate = sync()
+    assert "479,600" in preview_migrate.stdout and "Rainyun 关闭 supportsOpenAIGrammarTools（2 个模型）" in preview_migrate.stdout
+    assert load() == before_invalid
     assert json.loads(catalog.read_text())["providers"]["magpie"]["models"][0]["contextWindow"] == 272000
+    assert json.loads(catalog.read_text())["providers"]["magpie"]["models"][1]["compat"]["supportsOpenAIGrammarTools"] is True
     assert not sync("--apply").stderr
-    migrated = json.loads(catalog.read_text())["providers"]["magpie"]["models"][0]
+    migrated_models = json.loads(catalog.read_text())["providers"]["magpie"]["models"]
+    migrated = migrated_models[0]
     assert migrated["contextWindow"] == 872000 and migrated["maxTokens"] == 128000
+    assert migrated["compat"] == {"supportsOpenAIGrammarTools": True, "supportsStrictMode": True}
+    assert migrated_models[1]["compat"] == {"supportsOpenAIGrammarTools": False, "supportsStrictMode": True}
+    assert migrated_models[2]["compat"] == {"supportsOpenAIGrammarTools": False, "supportsStrictMode": True}
+    assert migrated_models[3]["compat"] == {"supportsOpenAIGrammarTools": True, "supportsStrictMode": True}
+    assert "已是最新" in sync("--apply").stdout
     assert load()["notices"]["compactionCosts"] is True
     sync("--apply", "--model", astra, "--budget", "50", "70000", "--costs", "off", "--summary", "structured")
     sync("--apply")
@@ -129,6 +143,9 @@ for model, reserve in [("magpie/codex/gpt-6.2-sol", 225000), ("magpie/codex/gpt-
     assert seed["compaction"]["modelOverrides"][model]["reserveTokens"] == reserve
 assert all(k.startswith("magpie/") for k in seed["compaction"]["modelOverrides"])
 assert all(m.startswith("magpie/") for m in seed["enabledModels"])
+seed_models = json.loads((root / "pi/models.json").read_text())["providers"]["magpie"]["models"]
+rainyun_seed = [m for m in seed_models if m["id"].startswith("rainyun/")]
+assert rainyun_seed and all(m.get("compat", {}).get("supportsOpenAIGrammarTools") is False for m in rainyun_seed)
 PY
 pass 'Pi 压缩同步：预览、原子合并、模型退役、手动覆盖与原生选模写入'
 

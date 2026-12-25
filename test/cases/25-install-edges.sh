@@ -43,6 +43,22 @@ pass '空格路径和无末尾换行的条目可安装'
 grep -q '^same .*source file' "$tmp/sync.log" || fail '同步检查报告末行的已安装文件'
 pass '同步检查处理无末尾换行的条目'
 
+# 模拟 cmp 无法读取文件，不依赖测试进程的 UID 或宿主机权限。
+mkdir -p "$tmp/cmp-error"
+printf '#!/usr/bin/env bash\nexit 2\n' > "$tmp/cmp-error/cmp"
+chmod +x "$tmp/cmp-error/cmp"
+status=0
+PATH="$tmp/cmp-error:$PATH" "$repo/tools/check-sync.sh" > "$tmp/cmp-error.log" || status=$?
+assert_eq 1 "$status" '必查文件不可读时同步检查失败'
+grep -q '^ERROR .*source file' "$tmp/cmp-error.log" || fail '不可读文件应单独报告'
+grep -q '有差异 0' "$tmp/cmp-error.log" && grep -q '^无法比对 1' "$tmp/cmp-error.log" || fail '不可读文件不算作内容差异'
+printf '\tstate' >> "$repo/MANIFEST.tsv"
+PATH="$tmp/cmp-error:$PATH" "$repo/tools/check-sync.sh" > "$tmp/cmp-state.log" || fail '未核验的 state 不阻断同步检查'
+grep -q '^UNCHECKED .*source file' "$tmp/cmp-state.log" || fail '未核验的 state 应单独报告'
+grep -q '状态漂移 0' "$tmp/cmp-state.log" && grep -q '状态未核验 1' "$tmp/cmp-state.log" || fail '未核验的 state 不算作状态漂移'
+printf 'source file\t~/.config/dest file\tuser\tfixture' > "$repo/MANIFEST.tsv"
+pass '同步检查区分内容差异与读取失败'
+
 # 未改动文件再次安装时应跳过写入（保留 inode，不触发热重载）
 inode_before=$(stat -c '%i' -- "$HOME/.config/dest file")
 run --apply > "$tmp/noop.log" || fail '未改动文件重复安装成功'
