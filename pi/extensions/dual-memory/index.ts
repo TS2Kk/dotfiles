@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import { sanitizeUntrustedText, validateMemoryContent } from "./sanitizer.ts";
+
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
 import {
@@ -7,6 +9,7 @@ import {
 	handleMemoryCommand,
 } from "./command.ts";
 import { loadMemoryConfig, resolveAgentDir } from "./config.ts";
+import { createConversationHints } from "./hints.ts";
 import { MemoryConsolidator } from "./consolidator.ts";
 import {
 	getGlobalMemoryPath,
@@ -19,6 +22,14 @@ import {
 } from "./storage.ts";
 import type { ConsolidationResult, MemoryScope } from "./types.ts";
 
+function checkedMemory(path: string): string {
+	const content = readMemoryFile(path);
+	return validateMemoryContent(content).ok ? content : "[记忆文件未通过凭据或隐藏字符检查，已跳过，请在本地检查]";
+}
+
+function attribute(path: string): string {
+	return sanitizeUntrustedText(path).replaceAll('"', "&quot;");
+}
 const STATUS_KEY = "dual-memory";
 
 // Pi caches the extension factory across /new, but retires the old model runtime.
@@ -50,11 +61,11 @@ function formatInjectionBlock(options: {
 
 	if (gTrim.length > 0) {
 		const gInj = truncateForInjection(options.globalContent, options.globalMaxChars);
-		sections.push(`<global_memory path="${options.globalPath}">\n${gInj.text}\n</global_memory>`);
+		sections.push(`<global_memory path="${attribute(options.globalPath)}">\n${sanitizeUntrustedText(gInj.text)}\n</global_memory>`);
 	}
 	if (pTrim.length > 0) {
 		const pInj = truncateForInjection(options.projectContent, options.projectMaxChars);
-		sections.push(`<project_memory path="${options.projectPath}">\n${pInj.text}\n</project_memory>`);
+		sections.push(`<project_memory path="${attribute(options.projectPath)}">\n${sanitizeUntrustedText(pInj.text)}\n</project_memory>`);
 	}
 
 	return `<dual_memory>\n${sections.join("\n")}\n</dual_memory>`;
@@ -76,7 +87,10 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 		},
 	});
 
+	const hints = createConversationHints(pi, agentDir, () => consolidator.getConfig());
+
 	const reloadConfig = (): void => {
+		hints.reset();
 		consolidator.setConfig(loadMemoryConfig(agentDir));
 	};
 
@@ -148,8 +162,8 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 		const cwd = ctx?.cwd || process.cwd();
 		const globalPath = getGlobalMemoryPath(agentDir);
 		const projectPath = getProjectMemoryPath(cwd, agentDir);
-		const globalContent = readMemoryFile(globalPath);
-		const projectContent = readMemoryFile(projectPath);
+		const globalContent = checkedMemory(globalPath);
+		const projectContent = checkedMemory(projectPath);
 
 		const block = formatInjectionBlock({
 			globalPath,
@@ -167,6 +181,7 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 	pi.on("agent_settled", (event, ctx) => {
 		activeCtx = ctx;
 		if (event?.aborted) return;
+		void hints.generate(ctx);
 		if (!isProjectTrusted(ctx)) return;
 		if (!consolidator.shouldTriggerIdleExtract(ctx.sessionManager)) return;
 		scheduleBackgroundConsolidation(ctx, "extract", ["global", "project"], "agent_settled");
@@ -226,6 +241,7 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 	}
 
 	pi.on("session_shutdown", async (event) => {
+		hints.reset();
 		sessionEpoch += 1;
 		const ctx = activeCtx;
 		activeCtx = undefined;
@@ -279,7 +295,7 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 				const filePath = getMemoryPathForScope(scope, cwd, agentDir);
 				const stat = inspectMemoryFile(scope, filePath, maxChars, cfg.softCompactRatio);
 				const exists = fs.existsSync(filePath);
-				const content = exists ? readMemoryFile(filePath) : "";
+				const content = exists ? checkedMemory(filePath) : "";
 				const pct = Math.round(stat.ratio * 100);
 				const flag = stat.overLimit ? " [已超限]" : stat.needsSoftCompact ? " [达整理阈值]" : "";
 				parts.push(
@@ -411,6 +427,7 @@ export default function dualMemoryExtension(pi: ExtensionAPI): void {
 				consolidator,
 				agentDir,
 				reloadConfig,
+				modelsChanged: () => pi.events.emit("conversation:control-settings", {}),
 			});
 		},
 	});

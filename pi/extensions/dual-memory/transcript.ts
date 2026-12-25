@@ -44,7 +44,7 @@ export interface IncrementalTranscript {
 	unavailableReason?: string;
 }
 
-function stripSkillBody(text: string): string {
+export function stripSkillBody(text: string): string {
 	if (!text.includes("<skill")) return text;
 	const replaced = text
 		.replace(SKILL_BLOCK_NAMED_RE, (_m, name: string) => `[skill ${name.trim() || "unknown"}]`)
@@ -52,7 +52,7 @@ function stripSkillBody(text: string): string {
 	return replaced.replace(/[ \t]{2,}/g, " ").trim();
 }
 
-function extractTextParts(content: unknown): string {
+export function extractTextParts(content: unknown): string {
 	if (typeof content === "string") return content.trim();
 	if (!Array.isArray(content)) return "";
 	return content

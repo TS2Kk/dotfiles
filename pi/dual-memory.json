@@ -1,4 +1,5 @@
 {
+  "autoTitle": true,
   "autoExtract": true,
   "autoCompact": true,
   "provider": "magpie",

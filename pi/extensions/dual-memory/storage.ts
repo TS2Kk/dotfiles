@@ -419,28 +419,33 @@ export function rollbackMemory(options: {
 	agentDir?: string;
 }): { ok: true; restoredFrom: string; chars: number; preRollbackBackup?: string } | { ok: false; message: string } {
 	const agentDir = options.agentDir ?? resolveAgentDir();
-	const backups = listBackups(options.scope, options.cwd, agentDir);
-	if (backups.length === 0) {
-		return { ok: false, message: `${options.scope} 记忆暂无可用备份。` };
-	}
-
-	const target = options.backupPath
-		? backups.find((b) => b.path === options.backupPath || b.fileName === options.backupPath)
-		: backups[0];
-	if (!target) {
-		return { ok: false, message: `未找到指定备份：${options.backupPath}` };
-	}
-
-	const restoredContent = readMemoryFile(target.path);
-	const check = validateMemoryContent(restoredContent);
-	if (!check.ok) {
-		return { ok: false, message: `备份校验失败：${check.reason}` };
-	}
-
 	const filePath = getMemoryPathForScope(options.scope, options.cwd, agentDir);
 	const scopeKey = getScopeKey(options.scope, options.cwd);
 
 	return withFileLock(filePath, () => {
+		const backups = listBackups(options.scope, options.cwd, agentDir);
+		if (backups.length === 0) {
+			return { ok: false, message: `${options.scope} 记忆暂无可用备份。` };
+		}
+
+		const target = options.backupPath
+			? backups.find((b) => b.path === options.backupPath || b.fileName === options.backupPath)
+			: backups[0];
+		if (!target) {
+			return { ok: false, message: `未找到指定备份：${options.backupPath}` };
+		}
+
+		let restoredContent: string;
+		try {
+			restoredContent = fs.readFileSync(target.path, "utf8");
+		} catch {
+			return { ok: false, message: "备份不可读，已取消回滚。" };
+		}
+		const check = validateMemoryContent(restoredContent);
+		if (!check.ok) {
+			return { ok: false, message: `备份校验失败：${check.reason}` };
+		}
+
 		const preRollbackBackup = createBackup(
 			filePath,
 			scopeKey,
@@ -467,7 +472,7 @@ export function truncateForInjection(
 	}
 	return {
 		text:
-			`${content.slice(0, maxChars)}\n\n` +
+			`${content.slice(0, maxChars).replace(/[\uD800-\uDBFF]$/, "")}\n\n` +
 			`[警告：该记忆文件共 ${content.length} 字符，已超出硬上限 ${maxChars} 字符，仅注入前 ${maxChars} 字符；请用 memory_read 审阅并精简，或运行 /memory consolidate]`,
 		truncated: true,
 	};

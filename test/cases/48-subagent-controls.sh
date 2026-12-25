@@ -291,6 +291,38 @@ try {
 				assert.ok(mainLines.some((l) => l.includes("Explore")), "lists Explore agent row");
 				assert.ok(mainLines.some((l) => l.includes("派发实时预览")), "lists live preview toggle");
 
+				assert.ok(mainLines.some(l => l.includes("对话预测")));
+				comp.handleInput("k");
+				comp.handleInput("\r");
+				assert.equal(loadControlsConfig(agentDir).predictNext, true);
+				comp.handleInput("\r");
+				assert.equal(loadControlsConfig(agentDir).predictNext, false);
+				comp.handleInput("k");
+				comp.handleInput("\r");
+				const roles = comp.render(100).map(stripAnsi).join("\n");
+				assert.match(roles, /子代理模型选择/);
+				assert.match(roles, /Explore/);
+				assert.match(roles, /general-purpose/);
+				assert.doesNotMatch(roles, /记忆整理|标题总结|对话预测/);
+				assert.doesNotMatch(mainLines.join("\n"), /rainyun\//);
+				const before = loadControlsConfig(agentDir);
+				comp.handleInput("\r");
+				assert.ok(comp.render(100).map(stripAnsi).some(l => l.includes("选择 Explore 模型")));
+				comp.handleInput("/");
+				for (const ch of "glm-5.4") comp.handleInput(ch);
+				comp.handleInput("\r");
+				assert.match(comp.render(100).map(stripAnsi).join("\n"), /子代理模型选择/);
+				comp.handleInput("l");
+				assert.equal(listAgentProfiles(agentDir, cwd).find(p => p.name === "Explore").thinking, "high");
+				assert.deepEqual(loadControlsConfig(agentDir), before);
+				comp.handleInput("j");
+				comp.handleInput("\r");
+				assert.doesNotMatch(comp.render(100).map(stripAnsi).join("\n"), /选择 Explore 模型/);
+				comp.handleInput("\x1b");
+				comp.handleInput("\x1b");
+				comp.handleInput("j");
+				comp.handleInput("j");
+
 				// Press 'm' on Explore (row 0) -> opens searchable model picker directly
 				comp.handleInput("m");
 				let pickerLines = comp.render(100).map(stripAnsi);
@@ -308,12 +340,11 @@ try {
 				const afterModel = listAgentProfiles(agentDir, cwd).find((p) => p.name === "Explore");
 				assert.equal(afterModel?.model, "rainyun/glm-5.4", "model updated via bottom panel picker");
 
-				// Enter Explore detail view, move down to thinking, cycle thinking level
 				comp.handleInput("\r");
-				const detailLines = comp.render(100).map(stripAnsi);
-				assert.ok(detailLines.some((l) => l.includes("子代理 · Explore")), "opens agent detail view");
-				comp.handleInput("j"); // thinking
-				comp.handleInput("\r"); // cycle low -> high (clamped by glm-5.4 thinkingLevelMap!)
+				const detailLines = comp.render(100).map(stripAnsi).join("\n");
+				assert.match(detailLines, /子代理 · Explore/);
+				assert.match(detailLines, /最大轮数/);
+				assert.doesNotMatch(detailLines, /执行模型|思考档位/);
 				const afterThink = listAgentProfiles(agentDir, cwd).find((p) => p.name === "Explore");
 				assert.equal(afterThink?.thinking, "high", "thinking cycles through model-supported levels");
 

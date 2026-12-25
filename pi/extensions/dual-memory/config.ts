@@ -34,6 +34,8 @@ export function getGlobalMemoryConfigPath(agentDir = resolveAgentDir()): string 
 
 export function getDefaultMemoryConfig(): DualMemoryConfig {
 	return {
+		titleThinking: "off",
+	autoTitle: true,
 		autoExtract: true,
 		autoCompact: true,
 		provider: "magpie",
@@ -115,6 +117,9 @@ export function normalizeMemoryConfig(raw: Record<string, unknown> | null): Dual
 	const maxBackups = clampInt(raw.maxBackups, 1, 30, defaults.maxBackups);
 
 	return {
+		titleThinking: typeof raw.titleThinking === "string" && isValidThinkingLevel(raw.titleThinking) ? raw.titleThinking : "off",
+		titleModel: typeof raw.titleModel === "string" && raw.titleModel.includes("/") ? raw.titleModel.trim() : undefined,
+		autoTitle: typeof raw.autoTitle === "boolean" ? raw.autoTitle : defaults.autoTitle,
 		autoExtract,
 		autoCompact,
 		provider,

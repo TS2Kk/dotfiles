@@ -1,3 +1,4 @@
+import { createModelMenu, modelMenuRow } from "../shared/model-menu.ts";
 import fs from "node:fs";
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem, Component, TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
@@ -9,7 +10,6 @@ import {
 	getModelSupportedThinkingLevels,
 	isKeyReleaseSeq,
 	isValidThinkingLevel,
-	type ModelOption,
 	padToWidth,
 	renderBottomPanel,
 	resolveEffectiveThinkingLevel,
@@ -42,6 +42,7 @@ export interface MemoryCommandHooks {
 	consolidator: MemoryConsolidator;
 	agentDir: string;
 	reloadConfig: () => void;
+	modelsChanged?: () => void;
 }
 
 const SUBCOMMANDS: ReadonlyArray<{ value: string; description: string }> = [
@@ -170,7 +171,8 @@ export function formatMemoryStatusReport(
 		"Pi Dual Memory 状态:",
 		fmtFile("全局记忆", gStat),
 		fmtFile("项目记忆", pStat),
-		`  自动提取: ${cfg.autoExtract ? "开启" : "关闭"} · 超限压缩: ${cfg.autoCompact ? "开启" : "关闭"} · 触发轮数: 每 ${cfg.minNewUserTurns} 轮`,
+		`  标题总结 ${cfg.autoTitle ? "开启" : "关闭"} · 自动提取: ${cfg.autoExtract ? "开启" : "关闭"} · 超限压缩: ${cfg.autoCompact ? "开启" : "关闭"} · 触发轮数: 每 ${cfg.minNewUserTurns} 轮`,
+		`  标题模型 ${cfg.titleModel ?? "跟随主会话"}`,
 		`  整理模型: ${modelText} · 思考档位: ${thinkingText}`,
 		`  本会话整理: 更新=${stats.updated} 无变更=${stats.noops} 跳过=${stats.skipped} 异常=${stats.errors}`,
 	];
@@ -220,10 +222,10 @@ type PanelView = "main" | "model" | "log" | "rollback";
 
 interface MainRowDef {
 	id:
+		| "models"
+		| "autoTitle"
 		| "autoExtract"
 		| "autoCompact"
-		| "model"
-		| "thinking"
 		| "globalMax"
 		| "projectMax"
 		| "minTurns"
@@ -252,12 +254,7 @@ async function openMemorySettingsPanel(
 			let noticeTone: "success" | "warning" | "error" | "info" = "success";
 			let runningConsolidate = false;
 
-			// Model picker subview
-			let allModels: ModelOption[] = [];
-			let modelSearchMode = false;
-			let modelQuery = "";
-			let modelIdx = 0;
-			let modelScroll = 0;
+			let models: ReturnType<typeof createModelMenu>;
 
 			// Log subview
 			let logIdx = 0;
@@ -294,14 +291,6 @@ async function openMemorySettingsPanel(
 				const gStat = inspectMemoryFile("global", getGlobalMemoryPath(agentDir), cfg.globalMaxChars, cfg.softCompactRatio);
 				const pStat = inspectMemoryFile("project", getProjectMemoryPath(cwd, agentDir), cfg.projectMaxChars, cfg.softCompactRatio);
 
-				const { model, source, configuredSpec, value: modelValue } = describeMemoryModel(consolidator, ctx);
-				const effectiveThinking = resolveEffectiveThinkingLevel(model, cfg.thinkingLevel);
-
-				const thinkingValue =
-					effectiveThinking === cfg.thinkingLevel
-						? cfg.thinkingLevel
-						: `${cfg.thinkingLevel} → ${effectiveThinking}`;
-
 				const usageSummary = `全局 ${gStat.chars}/${gStat.maxChars} · 项目 ${pStat.chars}/${pStat.maxChars}`;
 				const usageColor: MainRowDef["valueColor"] =
 					gStat.overLimit || pStat.overLimit
@@ -334,21 +323,13 @@ async function openMemorySettingsPanel(
 						valueColor: cfg.autoCompact ? "success" : "muted",
 						description: `写入达到软阈值 (${Math.round(cfg.softCompactRatio * 100)}%) 时后台自动去重精简`,
 					},
+					modelMenuRow,
 					{
-						id: "model",
-						label: "整理模型",
-						value: modelValue,
-						valueColor: source === "fallback" ? "warning" : source === "session" ? "muted" : "accent",
-						description: source === "fallback"
-							? `当前配置 ${configuredSpec}，回车进入列表切换`
-							: "自动提取与整理使用的模型，回车进入列表切换",
-					},
-					{
-						id: "thinking",
-						label: "思考档位",
-						value: thinkingValue,
-						valueColor: effectiveThinking === "off" ? "muted" : "accent",
-						description: THINKING_SHORT_DESC[effectiveThinking],
+						id: "autoTitle",
+						label: "标题总结",
+						value: cfg.autoTitle ? "● 开启" : "○ 关闭",
+						valueColor: cfg.autoTitle ? "success" : "muted",
+						description: "为未命名会话生成短标题，保留手动命名（额外请求）",
 					},
 					{
 						id: "globalMax",
@@ -402,17 +383,6 @@ async function openMemorySettingsPanel(
 				];
 			};
 
-			const cycleThinking = (delta: 1 | -1) => {
-				const cfg = consolidator.getConfig();
-				const activeModel = consolidator.resolveModel(ctx);
-				const supported = getModelSupportedThinkingLevels(activeModel);
-				const current = resolveEffectiveThinkingLevel(activeModel, cfg.thinkingLevel);
-				const idx = Math.max(0, supported.indexOf(current));
-				const next = supported[(idx + delta + supported.length) % supported.length];
-				consolidator.setConfig({ ...cfg, thinkingLevel: next });
-				persistPatch({ thinkingLevel: next }, `整理思考档位已设为 ${next}`);
-			};
-
 			const triggerConsolidateNow = () => {
 				if (runningConsolidate || consolidator.isRunning()) {
 					setFeedback("已有整理任务正在运行中…", "warning");
@@ -451,7 +421,11 @@ async function openMemorySettingsPanel(
 				const cfg = consolidator.getConfig();
 				notice = undefined;
 
-				if (id === "autoExtract") {
+				if (id === "autoTitle") {
+					const next = !cfg.autoTitle;
+					consolidator.setConfig({ ...cfg, autoTitle: next });
+					persistPatch({ autoTitle: next }, next ? "已开启标题总结" : "已关闭标题总结");
+				} else if (id === "autoExtract") {
 					const next = !cfg.autoExtract;
 					consolidator.setConfig({ ...cfg, autoExtract: next });
 					persistPatch({ autoExtract: next }, next ? "已开启自动整理提取" : "已关闭自动整理提取");
@@ -459,17 +433,12 @@ async function openMemorySettingsPanel(
 					const next = !cfg.autoCompact;
 					consolidator.setConfig({ ...cfg, autoCompact: next });
 					persistPatch({ autoCompact: next }, next ? "已开启超限自动压缩" : "已关闭超限自动压缩");
-				} else if (id === "model") {
-					allModels = collectModelOptions(ctx);
-					modelQuery = "";
-					modelSearchMode = false;
-					const curSpec = cfg.provider && cfg.model ? `${cfg.provider}/${cfg.model}` : "chat";
-					const foundIdx = allModels.findIndex((m) => m.spec === curSpec);
-					modelIdx = foundIdx >= 0 ? foundIdx : 0;
-					modelScroll = 0;
+				} else if (id === "models") {
+					models = createModelMenu(ctx, tui, theme, agentDir, () => {
+						hooks.reloadConfig();
+						hooks.modelsChanged?.();
+					}, () => { view = "main"; });
 					view = "model";
-				} else if (id === "thinking") {
-					cycleThinking(dir);
 				} else if (id === "globalMax") {
 					const next = cyclePreset(GLOBAL_MAX_PRESETS, cfg.globalMaxChars, dir);
 					consolidator.setConfig({ ...cfg, globalMaxChars: next });
@@ -503,32 +472,6 @@ async function openMemorySettingsPanel(
 					consolidator.resetCircuitBreaker();
 					setFeedback("已重新加载 dual-memory.json 配置", "success");
 				}
-				tui.requestRender();
-			};
-
-			const getFilteredModels = (): ModelOption[] => {
-				const q = modelQuery.trim().toLowerCase();
-				if (!q) return allModels;
-				const terms = q.split(/\s+/).filter(Boolean);
-				return allModels.filter((m) => {
-					const hay = `${m.spec} ${m.label} ${m.hint}`.toLowerCase();
-					return terms.every((t) => hay.includes(t));
-				});
-			};
-
-			const applySelectedModel = (option: ModelOption) => {
-				const cfg = consolidator.getConfig();
-				if (option.spec === "chat") {
-					consolidator.setConfig({ ...cfg, provider: undefined, model: undefined });
-					persistPatch({ provider: undefined, model: undefined }, "整理模型已设为跟随主会话");
-				} else {
-					const slash = option.spec.indexOf("/");
-					const provider = option.spec.slice(0, slash);
-					const model = option.spec.slice(slash + 1);
-					consolidator.setConfig({ ...cfg, provider, model });
-					persistPatch({ provider, model }, `整理模型已设为 ${option.spec}`);
-				}
-				view = "main";
 				tui.requestRender();
 			};
 
@@ -616,70 +559,6 @@ async function openMemorySettingsPanel(
 
 				const footer = theme.fg("dim", "↑↓/jk 移动 · Enter/←→ 切换 · Esc/q 关闭");
 				return renderPanel(width, "Pi Dual Memory", badgeText, body, footer);
-			};
-
-			const renderModelView = (width: number): string[] => {
-				const cfg = consolidator.getConfig();
-				const curSpec = cfg.provider && cfg.model ? `${cfg.provider}/${cfg.model}` : "chat";
-				const filtered = getFilteredModels();
-				modelIdx = clampIndex(modelIdx, 0, Math.max(0, filtered.length - 1));
-
-				const safeW = Math.max(16, width);
-				const maxRows = Math.max(6, Math.min(10, (tui.terminal.rows || 24) - 10));
-
-				if (modelIdx < modelScroll) modelScroll = modelIdx;
-				if (modelIdx >= modelScroll + maxRows) modelScroll = modelIdx - maxRows + 1;
-				modelScroll = clampIndex(modelScroll, 0, Math.max(0, filtered.length - maxRows));
-
-				const body: Array<{ line: string; onClick?: () => void }> = [];
-				const promptPrefix = modelSearchMode ? theme.fg("accent", "/") : theme.fg("dim", "/");
-				const queryDisplay = modelQuery
-					? theme.fg("text", modelQuery) + (modelSearchMode ? theme.fg("accent", "▏") : "")
-					: theme.fg("dim", modelSearchMode ? "输入筛选模型…▏" : "按 / 搜索模型");
-				body.push({ line: `  ${promptPrefix} ${queryDisplay}` });
-				body.push({ line: "" });
-
-				if (filtered.length === 0) {
-					body.push({ line: theme.fg("dim", "  无匹配模型") });
-				} else {
-					const visible = filtered.slice(modelScroll, modelScroll + maxRows);
-					const listWidth = Math.min(safeW, 92);
-					visible.forEach((opt, offset) => {
-						const absIdx = modelScroll + offset;
-						const selected = absIdx === modelIdx;
-						const isCurrent = opt.spec === curSpec;
-						const cursor = selected ? theme.fg("accent", "❯") : isCurrent ? theme.fg("success", "●") : " ";
-						const hintClipped = truncateToWidth(opt.hint, 26, "…");
-						const hintW = visibleWidth(hintClipped);
-						const labelBudget = Math.max(10, listWidth - hintW - 8);
-						const labelClipped = truncateToWidth(opt.label, labelBudget, "…");
-						const labelStyled = selected
-							? theme.bold(theme.fg("text", labelClipped))
-							: isCurrent
-								? theme.fg("success", labelClipped)
-								: theme.fg("text", labelClipped);
-						const gap = Math.max(2, listWidth - 6 - visibleWidth(labelClipped) - hintW);
-						const hintStyled = opt.isScoped
-							? theme.fg("accent", hintClipped)
-							: theme.fg("dim", hintClipped);
-						body.push({
-							line: `  ${cursor} ${labelStyled}${" ".repeat(gap)}${hintStyled}`,
-							onClick: () => {
-								modelIdx = absIdx;
-								applySelectedModel(opt);
-							},
-						});
-					});
-					if (filtered.length > maxRows) {
-						body.push({ line: theme.fg("dim", `  (${modelIdx + 1}/${filtered.length})`) });
-					}
-				}
-
-				const countBadge = theme.fg("dim", `[${filtered.length}]`);
-				const footer = modelSearchMode
-					? theme.fg("dim", "输入筛选 · ↑↓/Ctrl+J/K 移动 · Enter 确认 · Esc 退出搜索")
-					: theme.fg("dim", "↑↓/jk 移动 · / 搜索 · Enter 选择 · Esc/h 返回");
-				return renderPanel(width, "选择记忆整理模型", countBadge, body, footer);
 			};
 
 			const renderLogView = (width: number): string[] => {
@@ -801,7 +680,7 @@ async function openMemorySettingsPanel(
 
 			return {
 				render(width: number): string[] {
-					if (view === "model") return renderModelView(width);
+					if (view === "model") return models.render(width, renderPanel);
 					if (view === "log") return renderLogView(width);
 					if (view === "rollback") return renderRollbackView(width);
 					return renderMainView(width);
@@ -846,9 +725,9 @@ async function openMemorySettingsPanel(
 						if (key.kind === "left" || (key.kind === "char" && key.char === "h")) {
 							const id = rows[mainIdx]?.id;
 							if (
+								id === "autoTitle" ||
 								id === "autoExtract" ||
 								id === "autoCompact" ||
-								id === "thinking" ||
 								id === "globalMax" ||
 								id === "projectMax" ||
 								id === "minTurns"
@@ -870,84 +749,7 @@ async function openMemorySettingsPanel(
 						return;
 					}
 
-					if (view === "model") {
-						const filtered = getFilteredModels();
-						if (modelSearchMode) {
-							if (key.kind === "escape") {
-								modelSearchMode = false;
-								tui.requestRender();
-								return;
-							}
-							if (key.kind === "enter") {
-								const opt = filtered[modelIdx];
-								if (opt) applySelectedModel(opt);
-								return;
-							}
-							if (key.kind === "up" || key.kind === "ctrl+k") {
-								if (filtered.length > 0) modelIdx = (modelIdx - 1 + filtered.length) % filtered.length;
-								tui.requestRender();
-								return;
-							}
-							if (key.kind === "down" || key.kind === "ctrl+j") {
-								if (filtered.length > 0) modelIdx = (modelIdx + 1) % filtered.length;
-								tui.requestRender();
-								return;
-							}
-							if (key.kind === "backspace") {
-								modelQuery = modelQuery.slice(0, -1);
-								modelIdx = 0;
-								modelScroll = 0;
-								tui.requestRender();
-								return;
-							}
-							if (key.kind === "space") {
-								modelQuery += " ";
-								modelIdx = 0;
-								modelScroll = 0;
-								tui.requestRender();
-								return;
-							}
-							if (key.kind === "char") {
-								modelQuery += key.char;
-								modelIdx = 0;
-								modelScroll = 0;
-								tui.requestRender();
-								return;
-							}
-							return;
-						}
-
-						if (
-							key.kind === "escape" ||
-							key.kind === "left" ||
-							(key.kind === "char" && (key.char === "h" || key.char === "q" || key.char === "Q"))
-						) {
-							view = "main";
-							tui.requestRender();
-							return;
-						}
-						if (key.kind === "char" && key.char === "/") {
-							modelSearchMode = true;
-							tui.requestRender();
-							return;
-						}
-						if (key.kind === "up" || (key.kind === "char" && key.char === "k") || key.kind === "ctrl+k") {
-							if (filtered.length > 0) modelIdx = (modelIdx - 1 + filtered.length) % filtered.length;
-							tui.requestRender();
-							return;
-						}
-						if (key.kind === "down" || (key.kind === "char" && key.char === "j") || key.kind === "ctrl+j") {
-							if (filtered.length > 0) modelIdx = (modelIdx + 1) % filtered.length;
-							tui.requestRender();
-							return;
-						}
-						if (key.kind === "enter" || key.kind === "right" || (key.kind === "char" && key.char === "l")) {
-							const opt = filtered[modelIdx];
-							if (opt) applySelectedModel(opt);
-							return;
-						}
-						return;
-					}
+					if (view === "model") return models.input(key);
 
 					if (view === "log") {
 						const count = consolidator.getStats().recent.length;

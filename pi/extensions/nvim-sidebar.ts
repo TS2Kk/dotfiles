@@ -1,16 +1,13 @@
 import { execFile } from "node:child_process";
 import {
-	closeSync,
 	mkdirSync,
-	openSync,
 	readdirSync,
 	readFileSync,
-	readSync,
-	statSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { Component, TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import {
@@ -382,101 +379,17 @@ function fileIcon(name: string): { icon: string; role: "accent" | "warning" | "s
 	}
 }
 
-function cwdToSessionDir(cwd: string): string {
-	const slug = `--${cwd.replace(/^\/+/, "").replace(/[\/:\\]/g, "-")}--`;
-	return join(homedir(), ".pi", "agent", "sessions", slug);
-}
-
-function readHeadChunk(filePath: string, maxBytes = 8192): string {
-	let fd: number | undefined;
-	try {
-		fd = openSync(filePath, "r");
-		const buf = Buffer.alloc(maxBytes);
-		const n = readSync(fd, buf, 0, maxBytes, 0);
-		return buf.subarray(0, n).toString("utf8");
-	} catch {
-		return "";
-	} finally {
-		if (fd !== undefined) {
-			try {
-				closeSync(fd);
-			} catch {
-				// ignore
-			}
-		}
-	}
-}
-
-function extractSessionTitle(filePath: string): string {
-	const chunk = readHeadChunk(filePath);
-	if (!chunk) return "(empty)";
-	let fallbackTitle = "";
-	for (const rawLine of chunk.split("\n")) {
-		if (!rawLine.trim()) continue;
-		try {
-			const obj = JSON.parse(rawLine) as Record<string, unknown>;
-			if (obj.type === "session_info" && typeof obj.name === "string" && obj.name.trim()) {
-				return obj.name.trim();
-			}
-			if (!fallbackTitle && obj.type === "message") {
-				const msg = obj.message as Record<string, unknown> | undefined;
-				if (msg?.role === "user") {
-					const content = msg.content;
-					if (typeof content === "string" && content.trim()) {
-						fallbackTitle = content.trim().replace(/\s+/g, " ");
-					} else if (Array.isArray(content)) {
-						for (const part of content) {
-							if (
-								part &&
-								typeof part === "object" &&
-								(part as Record<string, unknown>).type === "text" &&
-								typeof (part as Record<string, unknown>).text === "string"
-							) {
-								const t = ((part as Record<string, unknown>).text as string).trim().replace(/\s+/g, " ");
-								if (t) {
-									fallbackTitle = t;
-									break;
-								}
-							}
-						}
-					}
-				}
-			}
-		} catch {
-			// truncated final line expected
-		}
-	}
-	return fallbackTitle || basename(filePath, ".jsonl");
-}
-
-function loadProjectSessions(cwd: string, currentSessionId: string | undefined): SessionSummary[] {
-	const dir = cwdToSessionDir(cwd);
-	let entries: string[];
-	try {
-		entries = readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
-	} catch {
-		return [];
-	}
-
-	const items: SessionSummary[] = [];
-	for (const name of entries) {
-		const full = join(dir, name);
-		try {
-			const st = statSync(full);
-			const idPart = name.replace(/\.jsonl$/, "").split("_").pop() ?? name;
-			items.push({
-				filePath: full,
-				id: idPart,
-				title: extractSessionTitle(full),
-				mtimeMs: st.mtimeMs,
-				isCurrent: Boolean(currentSessionId && (idPart === currentSessionId || name.includes(currentSessionId))),
-			});
-		} catch {
-			// skip unreadable
-		}
-	}
-	items.sort((a, b) => b.mtimeMs - a.mtimeMs);
-	return items.slice(0, 30);
+async function loadProjectSessions(ctx: ExtensionContext): Promise<SessionSummary[]> {
+	// Names are appended as session_info entries, often well beyond the first 8 KiB.
+	const current = ctx.sessionManager.getSessionId();
+	const list = await SessionManager.list(ctx.cwd, ctx.sessionManager.getSessionDir());
+	return list.slice(0, 30).map(item => ({
+		filePath: item.path,
+		id: item.id,
+		title: (item.name || item.firstMessage || basename(item.path, ".jsonl")).replace(/[\p{Cc}\s]+/gu, " ").trim(),
+		mtimeMs: item.modified.getTime(),
+		isCurrent: item.id === current,
+	}));
 }
 
 function runGit(cwd: string, args: string[]): Promise<string | undefined> {
@@ -1043,11 +956,11 @@ function providerShortLabel(providerId: string | undefined): string {
 	}
 }
 
-function renderProgressBar(remainingPct: number, barWidth: number, theme: Theme): string {
-	const clamped = clamp(remainingPct, 0, 100);
+function renderProgressBar(usedPct: number, barWidth: number, theme: Theme): string {
+	const clamped = clamp(usedPct, 0, 100);
 	const filled = Math.round((clamped / 100) * barWidth);
 	const empty = Math.max(0, barWidth - filled);
-	const used = 100 - clamped;
+	const used = clamped;
 	const role = used >= 90 ? "error" : used >= 70 ? "warning" : "success";
 	return theme.fg(role, "█".repeat(filled)) + theme.fg("border", "░".repeat(empty));
 }
@@ -1272,18 +1185,27 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		fileTree = buildNvimTree(target, expandedDirs, showHidden);
 	}
 
+	let sessionLoad = 0;
+	async function refreshSessions(ctx: ExtensionContext) {
+		const epoch = sessionEpoch;
+		const id = ++sessionLoad;
+		const list = await loadProjectSessions(ctx).catch(() => []);
+		if (epoch !== sessionEpoch || id !== sessionLoad) return;
+		sessions = list;
+		requestRender();
+		return list;
+	}
+
 	async function refreshGitAndTree(): Promise<void> {
 		const ctx = activeCtx;
 		if (!ctx || ctx.mode !== "tui") return;
 		const epoch = sessionEpoch;
 		const cwd = ctx.cwd;
-		const sessionId = ctx.sessionManager.getSessionId();
 		const nextGit = await fetchGitSnapshot(cwd);
 		// Epoch changes on session start/switch/shutdown (including /reload).
 		if (epoch !== sessionEpoch) return;
 		gitState = nextGit;
 		rebuildTree(cwd);
-		sessions = loadProjectSessions(cwd, sessionId);
 		requestRender();
 	}
 
@@ -1483,7 +1405,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			} else {
 				activeTab = "sessions";
 				if (activeCtx) {
-					sessions = loadProjectSessions(activeCtx.cwd, activeCtx.sessionManager.getSessionId());
+					void refreshSessions(activeCtx);
 				}
 			}
 			requestRender();
@@ -2049,7 +1971,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			const cActive = c.id === activeId ? 0 : 1;
 			return aActive - cActive || order[a.kind] - order[c.kind] || a.label.localeCompare(c.label);
 		});
-		const displayPct = (w: UsageStatusWindow) => Math.round(w.remainingPercent);
+		const displayPct = (w: UsageStatusWindow) => Math.round(clamp(w.usedPercent, 0, 100));
 		const pctRole = (usedPct: number) => (usedPct >= 90 ? "error" : usedPct >= 70 ? "warning" : "muted");
 		const windowUnitRank = (w: UsageStatusWindow): number => {
 			const kind = w.kind.toLowerCase();
@@ -2063,18 +1985,16 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		const summaryStyled = (prov: QuotaProviderSummary): string => {
 			if (prov.kind === "subscription" && prov.windows && prov.windows.length > 0) {
 				const w = [...prov.windows].sort((a, b) => windowUnitRank(b) - windowUnitRank(a))[0];
-				const used = Math.round(w.usedPercent);
-				return `${theme.fg("dim", w.label)} ${theme.fg(pctRole(used), `${displayPct(w)}%`)}`;
+				const used = displayPct(w);
+				return `${theme.fg("dim", w.label)} ${theme.fg(pctRole(used), `${used}%`)}`;
 			}
 			if (prov.kind === "balance" && prov.balanceText) return theme.fg("success", prov.balanceText);
 			if (prov.detailText) return theme.fg("dim", prov.detailText);
 			return "";
 		};
-		const withStale = (id: string, summary: string) =>
-			quotaStale.has(id) ? `${theme.fg("warning", "~")}${summary}` : summary;
 		const summaryForRow = (prov: QuotaProviderSummary, leftPlain: string, reserveRight: number): string => {
 			const maxRight = innerW - visibleWidth(leftPlain) - 1 - reserveRight;
-			const summary = withStale(prov.id, summaryStyled(prov));
+			const summary = summaryStyled(prov);
 			if (visibleWidth(summary) <= maxRight) return summary;
 			return truncateToWidth(summary, Math.max(1, maxRight), "…");
 		};
@@ -2086,15 +2006,17 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 				? " Menu "
 				: " Providers "
 			: narrowTitle
-				? " Quota "
-				: ` ${arrow} Quota `;
+				? " Used "
+				: ` ${arrow} Used `;
 		const titleStyled =
 			quotaMenuOpen || narrowTitle
 				? theme.bold(theme.fg("muted", titlePlain))
-				: ` ${theme.fg("dim", arrow)} ${theme.bold(theme.fg("muted", "Quota"))} `;
+				: ` ${theme.fg("dim", arrow)} ${theme.bold(theme.fg("muted", "Used"))} `;
 		const rightGlyph = quotaMenuOpen ? "✕" : "≡";
 		const rightGlyphStyled = theme.fg(quotaMenuOpen ? "muted" : "accent", rightGlyph);
-		const controls = theme.fg("accent", "↻") + " " + rightGlyphStyled;
+		const cached = providers.some(p => quotaStale.has(p.id) && (quotaMenuOpen || isQuotaProviderEnabled(p.id)));
+		const cacheLabel = cached && innerW >= visibleWidth(titlePlain) + 9 ? theme.fg("warning", "cache ") : "";
+		const controls = cacheLabel + theme.fg(cached ? "warning" : "accent", "↻") + " " + rightGlyphStyled;
 		const fillLen = Math.max(0, boxW - 4 - visibleWidth(titlePlain) - visibleWidth(controls));
 		out.push({
 			text: " " + b("╭─") + titleStyled + b("─".repeat(fillLen)) + controls + b("─╮") + " ",
@@ -2128,7 +2050,6 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 					),
 				);
 			}
-			out.push(boxRow(theme.fg("muted", " ↻ Refresh"), { kind: "refresh-quota" }));
 			out.push({ text: " " + b(`╰${"─".repeat(Math.max(0, boxW - 2))}╯`) + " " });
 			return out;
 		}
@@ -2185,14 +2106,13 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			const expanded = hasWindows && isQuotaProviderExpanded(prov.id);
 			const marker = isActive ? theme.fg("accent", "● ") : "";
 			const name = isActive ? theme.bold(theme.fg("accent", prov.label)) : theme.fg("text", prov.label);
-			const staleMark = quotaStale.has(prov.id) ? theme.fg("warning", "~") : "";
 
 			if (hasWindows) {
 				const foldGlyph = expanded ? "▾" : "▸";
 				const fold = theme.fg("dim", foldGlyph);
 				const leftPlain = `${foldGlyph} ${isActive ? "● " : ""}${prov.label}`;
 				const right = expanded
-					? `${staleMark}${visGlyph}`
+					? visGlyph
 					: `${summaryForRow(prov, leftPlain, 2)} ${visGlyph}`;
 				out.push(
 					boxRow(leftRight(`${fold} ${marker}${name}`, right, innerW), {
@@ -2204,9 +2124,8 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 				if (!expanded) continue;
 				const now = Date.now();
 				for (const w of prov.windows!.slice(0, 3)) {
-					const usedPct = Math.round(w.usedPercent);
-					const remainingPct = Math.round(w.remainingPercent);
-					const percentText = `${remainingPct}%`;
+					const usedPct = displayPct(w);
+					const percentText = `${usedPct}%`;
 					const countdown = w.resetAt === undefined ? w.resetCountdown : formatCountdownMs(w.resetAt - now);
 					const layoutFor = (cd: string | undefined) => {
 						const rightPlain = `${percentText}${cd ? ` ${cd}` : ""}`;
@@ -2222,7 +2141,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 					const pctStyled = theme.fg(pctRole(usedPct), percentText);
 					const resetStyled = layout.countdown ? theme.fg("dim", ` ${layout.countdown}`) : "";
 					if (barW >= 4) {
-						const bar = renderProgressBar(remainingPct, barW, theme);
+						const bar = renderProgressBar(usedPct, barW, theme);
 						out.push(boxRow(`  ${theme.fg("dim", w.label)} ${bar} ${pctStyled}${resetStyled}`));
 					} else {
 						out.push(boxRow(leftRight(`  ${theme.fg("dim", w.label)}`, `${pctStyled}${resetStyled}`, innerW)));
@@ -2232,7 +2151,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			}
 
 			out.push(
-				boxRow(leftRight(`${marker}${name}`, `${withStale(prov.id, summaryStyled(prov))} ${visGlyph}`, innerW), {
+				boxRow(leftRight(`${marker}${name}`, `${summaryStyled(prov)} ${visGlyph}`, innerW), {
 					kind: "quota-provider",
 					providerId: prov.id,
 					primary: "refresh",
@@ -2638,6 +2557,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		attachProbe(ctx);
 		if (ctx.mode !== "tui") return;
 		startTimers();
+		if (activeTab === "sessions") void refreshSessions(ctx);
 		refreshTodos(ctx);
 		void refreshGitAndTree();
 		void refreshAllQuotas();
@@ -2647,6 +2567,8 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		sessionEpoch += 1;
 		activeCtx = ctx;
 		expandedDirs.clear();
+		sessions = [];
+		if (activeTab === "sessions") void refreshSessions(ctx);
 		const keepEventProvider = activeUsageEvent?.status === "ready" ? activeUsageEvent.providerId : undefined;
 		if (!keepEventProvider || !ctx.model || keepEventProvider !== ctx.model.provider) {
 			activeUsageEvent = undefined;
@@ -2663,6 +2585,10 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		refreshTodos(ctx);
 		void refreshGitAndTree();
 		void refreshAllQuotas();
+	});
+
+	pi.on("session_info_changed", (_event, ctx) => {
+		if (activeTab === "sessions") void refreshSessions(ctx);
 	});
 
 	pi.on("session_tree", async (_event, ctx) => {
@@ -2706,6 +2632,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 	pi.on("agent_end", async (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		refreshTodos(ctx);
+		if (activeTab === "sessions") void refreshSessions(ctx);
 		scheduleRefresh(200);
 	});
 
@@ -2796,7 +2723,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 			} else if (sub === "sessions") {
 				activeTab = "sessions";
 				enabled = true;
-				sessions = loadProjectSessions(ctx.cwd, ctx.sessionManager.getSessionId());
+				void refreshSessions(ctx);
 				scheduleSync();
 			} else if (sub === "hidden") {
 				showHidden = !showHidden;
@@ -2811,7 +2738,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 				}
 				setWidthAndRemount(n, true);
 			} else if (sub === "refresh") {
-				await Promise.all([refreshGitAndTree(), refreshAllQuotas()]);
+				await Promise.all([refreshGitAndTree(), refreshAllQuotas(), activeTab === "sessions" && refreshSessions(ctx)]);
 				try {
 					ctx.ui.notify("Sidebar refreshed", "info");
 				} catch {
@@ -2832,8 +2759,8 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 		description: "Switch between saved Pi sessions for the current project",
 		handler: async (_args, ctx) => {
 			if (ctx.mode !== "tui") return;
-			const list = loadProjectSessions(ctx.cwd, ctx.sessionManager.getSessionId());
-			sessions = list;
+			const list = await refreshSessions(ctx);
+			if (!list) return;
 			if (list.length === 0) {
 				ctx.ui.notify("No saved sessions in this project", "info");
 				return;

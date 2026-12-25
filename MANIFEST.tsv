@@ -67,14 +67,14 @@ pi/extensions/tmux-kitty-images.ts	~/.pi/agent/extensions/tmux-kitty-images.ts	u
 pi/extensions/rich-tool-render.ts	~/.pi/agent/extensions/rich-tool-render.ts	user	Pi Agent 增强型 Bash 工具卡片渲染扩展（Shell 语法高亮与结构化输出着色）
 pi/extensions/omp-tail-preview.ts	~/.pi/agent/extensions/omp-tail-preview.ts	user	Pi Agent edit/write 工具卡片预览改为跟随尾部滚动（复用 pi-omp-tools 卡片机制，与 bash 预览一致）
 pi/extensions/codex-sandbox.ts	~/.pi/agent/extensions/codex-sandbox.ts	user	Pi Agent Codex 风格 bubblewrap 内核沙箱扩展（默认 workspace-write + 断网 + 密钥隐身 + 按需提权）
-pi/extensions/shared/	~/.pi/agent/extensions/shared/	user	Pi Agent 沙箱与敏感路径共享核心模块（codex-sandbox 与 tmux-shell 共用）	mirror
+pi/extensions/shared/	~/.pi/agent/extensions/shared/	user	Pi Agent 共享模块（沙箱策略、底部面板与模型选择）	mirror
 pi/extensions/codex-guardian/	~/.pi/agent/extensions/codex-guardian/	user	Pi Agent Codex Guardian 自动审批扩展（execpolicy 前缀规则、可信/不可信隔离审查、沙箱提权与 pi-permission-system 统一裁决）	mirror
 pi/codex-guardian.managed	~/.pi/agent/extensions/.codex-guardian-managed	user	Pi Agent Guardian 托管策略标记，基线文件丢失时继续阻断越界审查
 pi/codex-guardian.policy.json	~/.pi/agent/codex-guardian.policy.json	user	Pi Agent Codex Guardian 托管安全基线策略（execpolicy 规则与指令，随 install.sh 自动更新）
 pi/codex-guardian.json	~/.pi/agent/codex-guardian.json	user	Pi Agent Codex Guardian 用户运行态偏好覆盖（/guardian 运行时会改写）	state
 pi/extensions/turn-metrics.ts	~/.pi/agent/extensions/turn-metrics.ts	user	Pi Agent 当轮工作时长、实时 tok/s、思考档位与上条提示词底栏片段发布扩展（对接 powerline customItems）
 pi/extensions/hermes-header.ts	~/.pi/agent/extensions/hermes-header.ts	user	Pi Agent Hermes 风格双栏启动状态卡片（quietStartup: header）
-pi/extensions/boxed-editor.ts	~/.pi/agent/extensions/boxed-editor.ts	user	Pi Agent 全圆角边框输入框（与顶部状态卡/工具卡风格统一）
+pi/extensions/boxed-editor.ts	~/.pi/agent/extensions/boxed-editor.ts	user	Pi Agent 圆角输入框与对话预测行内预览
 pi/extensions/tmux-shell.ts	~/.pi/agent/extensions/tmux-shell.ts	user	Pi Agent 无浮窗内联交互终端扩展（基于私有 tmux socket，支持 start/send/read/list/kill 与退出清理）
 pi/extensions/nvim-sidebar.ts	~/.pi/agent/extensions/nvim-sidebar.ts	user	Pi Agent 类 Neovim 原生全屏左侧分屏栏（Git 改动/文件树/会话 + 底部套餐额度）
 pi/extensions/yaocccc-ui.ts	~/.pi/agent/extensions/yaocccc-ui.ts	user	yaocccc/pi 问卷与脱敏扩展的原生/RPC UI 适配器入口
@@ -83,9 +83,10 @@ pi/extensions/filter-output/	~/.pi/agent/extensions/filter-output/	user	yaocccc/
 pi/extensions/ui/	~/.pi/agent/extensions/ui/	user	yaocccc/pi 可选扩展 UI 适配目录（ask-question、filter-output）	mirror
 pi/extensions/pi-permission-system/config.json	~/.pi/agent/extensions/pi-permission-system/config.json	user	Pi Agent 全局 AST 权限策略与敏感路径黑名单
 pi/templates/ctf-permission-config.json	~/.pi/agent/templates/ctf-permission-config.json	user	Pi Agent CTF/安全研究项目级权限模板（放行断网 ctfrun/ctfdbg 与静态分析，联网参数仍确认）
-pi/extensions/dual-memory/	~/.pi/agent/extensions/dual-memory/	user	Pi Agent 双层记忆扩展（硬字符上限、防投毒增量提取、后台自动整理、备份回滚与底部设置面板）	mirror
+pi/extensions/dual-memory/	~/.pi/agent/extensions/dual-memory/	user	Pi Agent 双层记忆扩展（硬字符上限、防投毒增量提取、后台自动整理、备份回滚、标题总结与底部设置面板）	mirror
+pi/subscription-usage.json	~/.pi/agent/subscription-usage.json	user	Pi Agent 订阅额度按已使用百分比显示
 pi/dual-memory.json	~/.pi/agent/dual-memory.json	user	Pi Agent 双层记忆与自动整理运行态配置（/memory 设置面板会改写）	state
-pi/extensions/subagent-controls/	~/.pi/agent/extensions/subagent-controls/	user	Pi Agent 子代理统一底部设置面板（/subagent、/subagent-model 可搜索模型选择、思考/轮数/Worktree/运行策略与实时派发预览）	mirror
+pi/extensions/subagent-controls/	~/.pi/agent/extensions/subagent-controls/	user	Pi Agent 子代理统一底部设置面板（/subagent、/subagent-model 可搜索模型选择、思考/轮数/Worktree/运行策略、实时派发预览与对话预测）	mirror
 pi/extensions/shadow-checkpoint.ts	~/.pi/agent/extensions/shadow-checkpoint.ts	user	Pi Agent Shadow Git 隐藏快照与 /tree 回溯联动扩展
 pi/subagents-worktrees.json	~/.pi/agent/subagents-worktrees.json	user	Pi Agent 子代理 Git Worktree 隔离白名单配置
 pi/agents/Explore.md	~/.pi/agent/agents/Explore.md	user	Pi Agent 只读高速探索子代理角色定义（/subagent 可改写）	state

@@ -11,7 +11,9 @@ import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadExtensions } from '/usr/lib/node_modules/pi/packages/coding-agent/dist/core/extensions/loader.js';
-import { visibleWidth } from '/usr/lib/node_modules/pi/packages/tui/dist/index.js';
+import { createEventBus } from '/usr/lib/node_modules/pi/packages/coding-agent/dist/core/event-bus.js';
+import { KeybindingsManager } from '/usr/lib/node_modules/pi/packages/coding-agent/dist/core/keybindings.js';
+import { visibleWidth, CURSOR_MARKER, stripTerminalSequences } from '/usr/lib/node_modules/pi/packages/tui/dist/index.js';
 const root = process.argv[2];
 const dir = mkdtempSync(join(tmpdir(), 'pi-ctx-'));
 try {
@@ -24,7 +26,8 @@ try {
   writeFileSync(join(dir, '.pi/settings.json'), JSON.stringify({mycfgContextSummary:'deepseek'}));
   copyFileSync(join(root,'tools/pi-compaction.py'),join(dir,'context-sync.py'));
   copyFileSync(join(root,'pi/models.json'),join(dir,'models.json'));
-  const result = await loadExtensions(['context-settings', 'boxed-editor'].map(name => join(root, 'pi/extensions/'+name+'.ts')), dir);
+  const bus = createEventBus();
+  const result = await loadExtensions(['context-settings', 'boxed-editor'].map(name => join(root, 'pi/extensions/'+name+'.ts')), dir, bus);
   assert.deepEqual(result.errors, []);
   const ext = result.extensions[0];
   result.runtime.getSettings = read;
@@ -36,7 +39,7 @@ try {
   const available=[flash,extra,model,extra];
   let choices = [], screens = [], editor, answer = 'summary', calls = [], notifications = [];
   const ctx = {mode:'tui',cwd:dir,hasUI:true,model,thinkingLevel:'high',getContextUsage:()=>({tokens:100000,contextWindow:872000}),
-    sessionManager:{getBranch:()=>[]}, scopedModels:[{model},{model:flash}],ui:{notify:s=>notifications.push(s),setEditorComponent:f=>{editor=f},
+    sessionManager:{getBranch:()=>[], getSessionId:()=>"demo"}, scopedModels:[{model},{model:flash}],ui:{notify:s=>notifications.push(s),setEditorComponent:f=>{editor=f},
       custom:async(factory, options)=>{
         assert.ok(!options?.overlay);
         const keys=choices.shift();
@@ -61,7 +64,45 @@ try {
   assert.equal(typeof editor,'function');
   const fg = (key,s) => `\x1b[${({dim:90,accent:36,bashMode:33})[key] ?? 37}m${s}\x1b[0m`;
   ctx.ui.theme = {fg,getBashModeBorderColor:()=>s=>fg('bashMode',s)};
-  const box = editor({terminal:{rows:24},requestRender(){}},{borderColor:s=>s},{});
+  const box = editor({terminal:{rows:24},requestRender(){}},{borderColor:s=>s},new KeybindingsManager());
+  box.focused = true;
+  const offer = (text,sessionId='demo') => bus.emit('conversation:prediction',{sessionId,text});
+  const preview = () => stripTerminalSequences(box.render(64).join(''));
+  offer('如何验证？');
+  assert.match(preview(), /如何验证？/);
+  assert.equal(box.getText(),'');
+  assert.equal(box.render(40).join('').split(CURSOR_MARKER).length,2);
+  box.handleInput('\t');
+  assert.equal(box.getText(),'如何验证？');
+  box.setText('如何');
+  offer('如何验证？');
+  assert.match(preview(),/如何验证？/);
+  box.handleInput('\x1b[C');
+  assert.equal(box.getText(),'如何验证？');
+  box.setText('草稿');
+  offer('如何验证？');
+  assert.doesNotMatch(preview(),/如何验证/);
+  box.setText('如何');
+  box.handleInput('\x1b[D');
+  assert.doesNotMatch(preview(),/验证/);
+  box.handleInput('\x1b[C');
+  assert.equal(box.getText(),'如何');
+  const complete = box.isShowingAutocomplete;
+  box.isShowingAutocomplete = () => true;
+  assert.doesNotMatch(preview(), /验证/);
+  box.isShowingAutocomplete = complete;
+  box.setText('');
+  offer('另一个会话','other');
+  assert.doesNotMatch(preview(), /另一个会话/);
+  offer('如何验证界面宽度和多行显示？');
+  for (const width of [12,15,20,40]) assert.ok(box.render(width).every(line=>visibleWidth(line)===width));
+  let submitted;
+  box.onSubmit = text => { submitted = text; };
+  box.setText('如何');
+  box.handleInput('\r');
+  assert.equal(submitted,'如何');
+  assert.doesNotMatch(preview(), /验证界面/);
+  box.setText('');
   for (const level of ['off','minimal','low','medium','high','xhigh','max']) {
     ctx.thinkingLevel = level;
     box.borderColor = s => `unexpected-${level}-${s}`;

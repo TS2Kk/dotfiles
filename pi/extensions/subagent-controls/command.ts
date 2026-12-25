@@ -219,16 +219,11 @@ function formatAgentModelShort(
 	return { text: profile.model, color: "accent" };
 }
 
-function formatAgentSummaryRow(
-	profile: AgentProfile,
-	ctx: Pick<ExtensionCommandContext, "model" | "modelRegistry">,
-): { value: string; color: "accent" | "muted" | "warning" | "error" } {
+function formatAgentSummaryRow(profile: AgentProfile): { value: string; color: "accent" | "muted" } {
 	if (!profile.enabled) {
 		return { value: "○ 已禁用 ▸", color: "muted" };
 	}
-	const modelInfo = formatAgentModelShort(profile, ctx);
-	const parts: string[] = [modelInfo.text];
-	if (profile.thinking) parts.push(profile.thinking);
+	const parts: string[] = [];
 	if (profile.maxTurns !== undefined) {
 		parts.push(profile.maxTurns === 0 ? "不限轮" : `${profile.maxTurns}轮`);
 	}
@@ -236,8 +231,8 @@ function formatAgentSummaryRow(
 	if (profile.worktree) parts.push("wt");
 	if (profile.hasProjectOverride) parts.push("项目覆盖");
 	return {
-		value: `${parts.join(" · ")} ▸`,
-		color: modelInfo.color,
+		value: `${parts.join(" · ") || "运行设置"} ▸`,
+		color: "accent",
 	};
 }
 
@@ -255,7 +250,8 @@ export function formatSubagentStatusReport(
 
 	const lines: string[] = [
 		"Subagent Controls 状态:",
-		`  派发预览: ${cfg.livePreview ? `开启 (${cfg.previewStyle})` : "关闭"} · 活跃任务: ${activeCount} / 总记录 ${snapshots.length}`,
+		`  预测模型 ${cfg.predictionModel ?? "跟随主会话"}`,
+		`  对话预测 ${cfg.predictNext ? "开启" : "关闭"} · 派发预览: ${cfg.livePreview ? `开启 (${cfg.previewStyle})` : "关闭"} · 活跃任务: ${activeCount} / 总记录 ${snapshots.length}`,
 		`  运行策略: 并发=${rt.maxConcurrent} · 默认轮数=${rt.defaultMaxTurns === 0 ? "不限" : rt.defaultMaxTurns} · 收尾提醒=${rt.wrapUpTurns} · ESC中断=${rt.abortAllOnInterrupt ? "开" : "关"} · 中途汇报=${rt.midRunUpdates ? "开" : "关"}`,
 		`  费用提醒: ${cost.enabled ? `开启 (单轮 $${cost.warnTurnUsd.toFixed(2)} / 单日 $${cost.warnDayUsd.toFixed(2)})` : "关闭"} · 本轮 $${cost.turnUsd.toFixed(2)} / 今日 $${cost.dayUsd.toFixed(2)}`,
 		"  角色配置:",
@@ -299,7 +295,7 @@ function formatRunsText(snapshots: readonly LiveSubagentSnapshot[]): string {
 	return lines.join("\n");
 }
 
-type PanelView = "main" | "agent" | "model" | "runtime" | "runs";
+type PanelView = "models" | "main" | "agent" | "model" | "runtime" | "runs";
 
 interface MainRowDef {
 	kind: "agent" | "action";
@@ -312,7 +308,7 @@ interface MainRowDef {
 }
 
 interface AgentFieldRowDef {
-	id: "model" | "thinking" | "maxTurns" | "runInBackground" | "inheritContext" | "worktree" | "enabled";
+	id: "maxTurns" | "runInBackground" | "inheritContext" | "worktree" | "enabled";
 	label: string;
 	value: string;
 	valueColor: "success" | "muted" | "accent" | "warning" | "error";
@@ -342,7 +338,6 @@ interface RuntimeRowDef {
 export interface OpenPanelOptions {
 	initialView?: PanelView;
 	initialAgentName?: string;
-	returnToMainFromModel?: boolean;
 }
 
 export async function openSubagentSettingsPanel(
@@ -368,7 +363,7 @@ export async function openSubagentSettingsPanel(
 			let modelQuery = "";
 			let modelIdx = 0;
 			let modelScroll = 0;
-			let modelReturnView: "main" | "agent" = options.returnToMainFromModel ? "main" : "agent";
+			let modelReturnView: "main" | "models" = "models";
 
 			// Runs subview state
 			let runIdx = 0;
@@ -389,10 +384,10 @@ export async function openSubagentSettingsPanel(
 
 			const getCurrentProfile = (): AgentProfile | undefined => {
 				const profiles = getProfiles();
-				return profiles.find((p) => p.name === selectedAgentName) ?? profiles[0];
+				return profiles.find((p) => p.name === selectedAgentName);
 			};
 
-			const openModelPickerFor = (agentName: string, returnView: "main" | "agent") => {
+			const openModelPickerFor = (agentName: string, returnView: "main" | "models") => {
 				selectedAgentName = agentName;
 				modelReturnView = returnView;
 				const profile = getProfiles().find((p) => p.name === agentName);
@@ -407,7 +402,7 @@ export async function openSubagentSettingsPanel(
 			};
 
 			if (view === "model" && selectedAgentName) {
-				openModelPickerFor(selectedAgentName, options.returnToMainFromModel ? "main" : "agent");
+				openModelPickerFor(selectedAgentName, "models");
 			}
 
 			const getMainRows = (): MainRowDef[] => {
@@ -421,7 +416,7 @@ export async function openSubagentSettingsPanel(
 				).length;
 
 				const rows: MainRowDef[] = profiles.map((p) => {
-					const summary = formatAgentSummaryRow(p, ctx);
+					const summary = formatAgentSummaryRow(p);
 					const sourceNote =
 						p.source === "project"
 							? "项目级覆盖 (.pi/agents)"
@@ -471,6 +466,22 @@ export async function openSubagentSettingsPanel(
 						valueColor: "muted",
 						description: "调整并发上限、默认轮数、ESC 中断策略、会话保留时长与费用提醒阈值",
 					},
+					{
+						kind: "action",
+						id: "models",
+						label: "模型选择",
+						value: "子代理模型与思考深度 ▸",
+						valueColor: "accent",
+						description: "按角色设置执行模型和思考深度",
+					},
+					{
+						kind: "action",
+						id: "predictNext",
+						label: "对话预测",
+						value: cfg.predictNext ? "● 开启" : "○ 关闭",
+						valueColor: cfg.predictNext ? "success" : "muted",
+						description: "输入框内预览下一句（额外请求），Tab 或 → 接受，不自动发送",
+					},
 				);
 
 				return rows;
@@ -504,6 +515,17 @@ export async function openSubagentSettingsPanel(
 					view = "agent";
 				} else if (row.id === "preview") {
 					cyclePreviewMode(dir);
+				} else if (row.id === "models") {
+					selectedAgentName = getProfiles()[0]?.name ?? "";
+					view = "models";
+				} else if (row.id === "predictNext") {
+					try {
+						const predictNext = !hooks.getControlsConfig().predictNext;
+						hooks.setControlsConfig(saveControlsConfigPatch({ predictNext }, hooks.agentDir));
+						setFeedback(predictNext ? "已开启对话预测 · Tab 或 → 接受" : "已关闭对话预测", "success");
+					} catch {
+						setFeedback("保存对话预测设置失败", "error");
+					}
 				} else if (row.id === "runs") {
 					runIdx = 0;
 					runScroll = 0;
@@ -516,17 +538,6 @@ export async function openSubagentSettingsPanel(
 			};
 
 			const getAgentRows = (profile: AgentProfile): AgentFieldRowDef[] => {
-				const modelInfo = formatAgentModelShort(profile, ctx);
-				const resolvedModel = resolveModelObject(ctx, profile.model);
-				const effectiveThinking = profile.thinking
-					? resolveEffectiveThinkingLevel(resolvedModel, profile.thinking)
-					: undefined;
-				const thinkingValue = !profile.thinking
-					? "跟随主会话 (inherit)"
-					: effectiveThinking === profile.thinking
-						? profile.thinking
-						: `${profile.thinking} → ${effectiveThinking}`;
-
 				const maxTurnsValue =
 					profile.maxTurns === undefined
 						? "跟随全局默认"
@@ -549,22 +560,7 @@ export async function openSubagentSettingsPanel(
 							: "○ 全新上下文";
 
 				return [
-					{
-						id: "model",
-						label: "执行模型",
-						value: modelInfo.text,
-						valueColor: modelInfo.color,
-						description: "子代理使用的模型，回车打开可搜索模型列表（无需手动输入模型 ID）",
-					},
-					{
-						id: "thinking",
-						label: "思考档位",
-						value: thinkingValue,
-						valueColor: !profile.thinking || effectiveThinking === "off" ? "muted" : "accent",
-						description: effectiveThinking
-							? THINKING_SHORT_DESC[effectiveThinking]
-							: "未单独指定时跟随主会话思考档位（Enter/←→ 切换）",
-					},
+
 					{
 						id: "maxTurns",
 						label: "最大轮数",
@@ -619,28 +615,25 @@ export async function openSubagentSettingsPanel(
 				setFeedback(`${successMsg}${overrideHint}`, profile.hasProjectOverride ? "warning" : "success");
 			};
 
+			const cycleAgentThinking = (profile: AgentProfile, dir: 1 | -1) => {
+				const resolvedModel = resolveModelObject(ctx, profile.model);
+				const supported = getModelSupportedThinkingLevels(resolvedModel);
+				const choices: ReadonlyArray<PanelThinkingLevel | undefined> = [undefined, ...supported];
+				const cur = profile.thinking
+					? resolveEffectiveThinkingLevel(resolvedModel, profile.thinking)
+					: undefined;
+				const next = cycleList(choices, cur, dir);
+				applyAgentPatch(
+					profile,
+					{ thinking: next ?? null },
+					next ? `${profile.name} 思考档位已设为 ${next}` : `${profile.name} 思考档位已设为跟随主会话`,
+				);
+				tui.requestRender();
+			};
+
 			const activateAgentField = (profile: AgentProfile, id: AgentFieldRowDef["id"], dir: 1 | -1 = 1) => {
 				notice = undefined;
-				if (id === "model") {
-					openModelPickerFor(profile.name, "agent");
-					tui.requestRender();
-					return;
-				}
-
-				if (id === "thinking") {
-					const resolvedModel = resolveModelObject(ctx, profile.model);
-					const supported = getModelSupportedThinkingLevels(resolvedModel);
-					const choices: ReadonlyArray<PanelThinkingLevel | undefined> = [undefined, ...supported];
-					const cur = profile.thinking
-						? resolveEffectiveThinkingLevel(resolvedModel, profile.thinking)
-						: undefined;
-					const next = cycleList(choices, cur, dir);
-					applyAgentPatch(
-						profile,
-						{ thinking: next ?? null },
-						next ? `${profile.name} 思考档位已设为 ${next}` : `${profile.name} 思考档位已设为跟随主会话`,
-					);
-				} else if (id === "maxTurns") {
+				if (id === "maxTurns") {
 					const next = cycleList(MAX_TURNS_PRESETS, profile.maxTurns as (typeof MAX_TURNS_PRESETS)[number], dir);
 					applyAgentPatch(
 						profile,
@@ -1007,6 +1000,33 @@ export async function openSubagentSettingsPanel(
 				return renderPanel(width, `子代理 · ${profile.name}`, badge, body, footer);
 			};
 
+			const renderAgentModels = (width: number): string[] => {
+				const profiles = getProfiles();
+				const index = Math.max(0, profiles.findIndex(p => p.name === selectedAgentName));
+				const limit = Math.max(3, (tui.terminal.rows || 24) - 10);
+				const start = Math.max(0, index - limit + 1);
+				const labelWidth = Math.min(20, Math.max(8, Math.floor(width / 4)));
+				const body = profiles.slice(start, start + limit).map((profile, i) => {
+					const info = formatAgentModelShort(profile, ctx);
+					const model = resolveModelObject(ctx, profile.model);
+					const effort = profile.thinking ? resolveEffectiveThinkingLevel(model, profile.thinking) : "跟随";
+					const cursor = start + i === index ? theme.fg("accent", " ❯ ") : "   ";
+					const name = padToWidth(profile.name, labelWidth);
+					const spec = padToWidth(info.text, Math.max(6, width - labelWidth - 16));
+					return {
+						line: cursor + name + theme.fg(info.color, spec) + theme.fg("accent", `‹ ${effort} ›`),
+						onClick: () => { openModelPickerFor(profile.name, "models"); tui.requestRender(); },
+					};
+				});
+				const current = profiles[index];
+				const detail = current
+					? `${current.name} · ${formatAgentModelShort(current, ctx).text}${current.hasProjectOverride ? " · 项目覆盖" : ""}`
+					: "暂无可配置的子代理";
+				return renderPanel(width, "子代理模型选择", `[${profiles.length}]`,
+					[...body, { line: "" }, { line: renderFeedbackLine(width, detail) }],
+					theme.fg("dim", "↑↓ 选择角色 · Enter 选模型 · ←→ 思考深度 · Esc 返回"));
+			};
+
 			const renderModelView = (width: number): string[] => {
 				const profile = getCurrentProfile();
 				const curSpec = profile?.model ?? "chat";
@@ -1230,6 +1250,7 @@ export async function openSubagentSettingsPanel(
 
 			return {
 				render(width: number): string[] {
+					if (view === "models") return renderAgentModels(width);
 					if (view === "agent") return renderAgentView(width);
 					if (view === "model") return renderModelView(width);
 					if (view === "runtime") return renderRuntimeView(width);
@@ -1255,6 +1276,25 @@ export async function openSubagentSettingsPanel(
 						return;
 					}
 
+					if (view === "models") {
+						notice = undefined;
+						const profiles = getProfiles();
+						const i = Math.max(0, profiles.findIndex(p => p.name === selectedAgentName));
+						const current = profiles[i];
+						const char = key.kind === "char" ? key.char : "";
+						if (key.kind === "escape" || char === "q" || char === "Q") view = "main";
+						else if (current) {
+							if (key.kind === "up" || key.kind === "ctrl+k" || char === "k")
+								selectedAgentName = profiles[(i + profiles.length - 1) % profiles.length].name;
+							else if (key.kind === "down" || key.kind === "ctrl+j" || char === "j")
+								selectedAgentName = profiles[(i + 1) % profiles.length].name;
+							else if (key.kind === "enter" || char === "m") openModelPickerFor(current.name, "models");
+							else if (key.kind === "left" || char === "h") cycleAgentThinking(current, -1);
+							else if (key.kind === "right" || key.kind === "space" || char === "l") cycleAgentThinking(current, 1);
+						}
+						tui.requestRender();
+						return;
+					}
 					if (view === "main") {
 						const rows = getMainRows();
 						if (key.kind === "escape" || (key.kind === "char" && (key.char === "q" || key.char === "Q"))) {
@@ -1284,7 +1324,7 @@ export async function openSubagentSettingsPanel(
 						}
 						if (key.kind === "left" || (key.kind === "char" && key.char === "h")) {
 							const row = rows[mainIdx];
-							if (row?.id === "preview") {
+							if (row?.id === "preview" || row?.id === "predictNext") {
 								activateMainRow(row, -1);
 							}
 							return;
@@ -1333,7 +1373,7 @@ export async function openSubagentSettingsPanel(
 						}
 						if (key.kind === "left" || (key.kind === "char" && key.char === "h")) {
 							const row = rows[agentFieldIdx];
-							if (row && row.id !== "model") {
+							if (row) {
 								activateAgentField(profile, row.id, -1);
 							} else {
 								notice = undefined;
@@ -1625,11 +1665,10 @@ export async function handleSubagentModelCommand(
 			await openSubagentSettingsPanel(ctx, hooks, {
 				initialView: "model",
 				initialAgentName: matched.name,
-				returnToMainFromModel: true,
 			});
 			return;
 		}
-		await openSubagentSettingsPanel(ctx, hooks, { initialView: "main" });
+		await openSubagentSettingsPanel(ctx, hooks, { initialView: "models" });
 		return;
 	}
 
@@ -1694,7 +1733,7 @@ export async function handleSubagentCommand(
 		const levelArg = (rest[1] ?? "").toLowerCase();
 		if (!agentArg) {
 			if (ctx.mode === "tui" && ctx.hasUI && typeof ctx.ui?.custom === "function") {
-				await openSubagentSettingsPanel(ctx, hooks, { initialView: "main" });
+				await openSubagentSettingsPanel(ctx, hooks, { initialView: "models" });
 				return;
 			}
 			report(ctx, `用法：/subagent thinking <agentName> <inherit|${ALL_THINKING_LEVELS.join("|")}>`, "warning");
@@ -1706,7 +1745,7 @@ export async function handleSubagentCommand(
 		if (!levelArg) {
 			if (ctx.mode === "tui" && ctx.hasUI && typeof ctx.ui?.custom === "function" && matched) {
 				await openSubagentSettingsPanel(ctx, hooks, {
-					initialView: "agent",
+					initialView: "models",
 					initialAgentName: matched.name,
 				});
 				return;

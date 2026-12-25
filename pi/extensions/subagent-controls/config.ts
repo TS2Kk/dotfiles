@@ -20,6 +20,8 @@ export const TURN_COST_PRESETS = [0.5, 1.0, 2.0, 5.0, 10.0] as const;
 export const DAY_COST_PRESETS = [2.0, 5.0, 10.0, 20.0, 50.0] as const;
 
 export const DEFAULT_CONTROLS_CONFIG: Readonly<SubagentControlsConfig> = {
+	predictionThinking: "off",
+	predictNext: false,
 	livePreview: true,
 	previewStyle: "timeline",
 	dockBar: true,
@@ -205,6 +207,9 @@ export function loadControlsConfig(agentDir = resolveAgentDir()): SubagentContro
 	const envDay = parsePositiveNumber(process.env.PI_COST_WARN_DAY_USD);
 
 	return {
+		predictionThinking: typeof raw.predictionThinking === "string" && isValidThinkingLevel(raw.predictionThinking) ? raw.predictionThinking : "off",
+		predictionModel: typeof raw.predictionModel === "string" && raw.predictionModel.includes("/") ? raw.predictionModel.trim() : undefined,
+		predictNext: raw.predictNext === true,
 		livePreview: typeof raw.livePreview === "boolean" ? raw.livePreview : DEFAULT_CONTROLS_CONFIG.livePreview,
 		previewStyle: parsePreviewStyle(raw.previewStyle) ?? DEFAULT_CONTROLS_CONFIG.previewStyle,
 		dockBar: typeof raw.dockBar === "boolean" ? raw.dockBar : DEFAULT_CONTROLS_CONFIG.dockBar,

@@ -14,6 +14,9 @@ export type ConsolidationMode = "extract" | "compact-only";
 
 export interface DualMemoryConfig {
 	/** Enable background automatic memory extraction from conversation turns. */
+	autoTitle: boolean;
+	titleModel?: string;
+	titleThinking: PanelThinkingLevel;
 	autoExtract: boolean;
 	/** Enable background automatic compaction when a memory file reaches softCompactRatio. */
 	autoCompact: boolean;

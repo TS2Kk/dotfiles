@@ -3,6 +3,9 @@ import type { PanelThinkingLevel } from "../shared/bottom-panel.ts";
 export type SubagentPreviewStyle = "timeline" | "minimal";
 
 export interface SubagentControlsConfig {
+	predictNext: boolean;
+	predictionModel?: string;
+	predictionThinking: PanelThinkingLevel;
 	livePreview: boolean;
 	previewStyle: SubagentPreviewStyle;
 	dockBar: boolean;

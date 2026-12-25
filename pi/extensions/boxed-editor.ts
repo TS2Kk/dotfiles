@@ -10,7 +10,7 @@ import {
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, isKeyRelease, renderFakeCursor, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 const ANSI_SGR_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -262,6 +262,8 @@ class BoxedEditor extends CustomEditor {
 	private assignedBorderColor?: (text: string) => string;
 	private persistedHistory: string[];
 	private wrappedOnSubmit?: (text: string) => void;
+	private prediction = "";
+	private readonly redraw: () => void;
 
 	constructor(
 		tui: TUI,
@@ -271,6 +273,7 @@ class BoxedEditor extends CustomEditor {
 	) {
 		super(tui, theme, keybindings, { paddingX: 0 });
 		this.ctx = ctx;
+		this.redraw = () => tui.requestRender();
 		let cwd = process.cwd();
 		try {
 			cwd = ctx.cwd;
@@ -302,6 +305,7 @@ class BoxedEditor extends CustomEditor {
 				const inner = this.wrappedOnSubmit;
 				if (!inner) return undefined;
 				return (text: string) => {
+					this.prediction = "";
 					this.commitActiveImagesForSubmit(text);
 					inner(text);
 				};
@@ -444,7 +448,61 @@ class BoxedEditor extends CustomEditor {
 		super.insertTextAtCursor(text);
 	}
 
+	setPrediction(value: unknown): void {
+		const offer = value as { sessionId?: string; text?: string } | undefined;
+		const text = offer?.text;
+		this.prediction = text && text.length <= 120 && !/^[!/@]|[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text) &&
+			offer.sessionId === this.ctx.sessionManager.getSessionId() ? text : "";
+		this.redraw();
+	}
+
+	private predictionSuffix(): string {
+		if (!this.prediction || !this.focused || this.isShowingAutocomplete()) return "";
+		const typed = this.getText();
+		if (typed.includes("\n") || this.getCursor().col !== typed.length || !this.prediction.startsWith(typed)) return "";
+		return this.prediction.slice(typed.length);
+	}
+
+	// Paint only the suffix. Keep Pi's real cursor marker so IME and hardware
+	// cursor placement stay anchored at the end of the user's own text.
+	private preview(lines: string[], width: number): void {
+		const suffix = this.predictionSuffix();
+		if (!suffix) return;
+		const row = lines.findIndex(line => line.includes(CURSOR_MARKER));
+		if (row < 1) return;
+		const before = lines[row].split(CURSOR_MARKER)[0];
+		const theme = this.currentTheme();
+		const rows: string[] = [];
+		let line = before + CURSOR_MARKER;
+		let used = visibleWidth(before);
+		let first = true;
+		for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(suffix)) {
+			const cells = visibleWidth(segment);
+			if (used + cells > width) {
+				if (first) line += renderFakeCursor(" ");
+				rows.push(line);
+				line = "";
+				used = 0;
+			}
+			line += theme.fg("dim", first && !rows.length ? renderFakeCursor(segment) : segment);
+			first = false;
+			used += cells;
+		}
+		rows.push(line);
+		lines.splice(row, 1, ...rows);
+	}
+
 	override handleInput(data: string): void {
+		if (!isKeyRelease(data) && (this.keybindings.matches(data, "tui.input.tab") ||
+			this.keybindings.matches(data, "tui.editor.cursorRight"))) {
+			const suffix = this.predictionSuffix();
+			if (suffix) {
+				this.prediction = "";
+				super.insertTextAtCursor(suffix);
+				this.redraw();
+				return;
+			}
+		}
 		// Intercept bracketed paste containing standalone local image path(s) or file:// image URI(s)
 		if (data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~")) {
 			const pasted = data.slice(6, -6);
@@ -497,6 +555,7 @@ class BoxedEditor extends CustomEditor {
 		const contentWidth = Math.max(1, width - 6);
 		const lines = super.render(contentWidth);
 		if (lines.length < 2) return lines;
+		this.preview(lines, contentWidth);
 
 		let bottomBorderIndex = lines.length - 1;
 		for (let i = lines.length - 1; i >= 1; i--) {
@@ -554,17 +613,23 @@ class BoxedEditor extends CustomEditor {
 }
 
 export default function boxedEditorExtension(pi: ExtensionAPI): void {
+	let editor: BoxedEditor | undefined;
+	pi.events.on("conversation:prediction", data => editor?.setPrediction(data));
+	pi.on("session_switch", () => editor?.setPrediction(undefined));
 	// Pi awaits every session_start handler (including Powerline) before discovery.
 	// A timer can fire during another extension's asynchronous startup.
 	pi.on("resources_discover", (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		ctx.ui.setEditorComponent(
-			(tui, theme, keybindings) =>
-				new BoxedEditor(tui, theme, keybindings, ctx),
+			(tui, theme, keybindings) => {
+				editor = new BoxedEditor(tui, theme, keybindings, ctx);
+				return editor;
+			},
 		);
 	});
 
 	pi.on("session_shutdown", async () => {
+		editor = undefined;
 		const reg = getImageRegistry();
 		const hadActive = reg.active.size > 0;
 		reg.active.clear();

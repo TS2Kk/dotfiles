@@ -231,14 +231,14 @@ export function buildConsolidationUserPrompt(options: {
 	if (options.scopes.includes("global")) {
 		lines.push("");
 		lines.push("<existing_global_memory>");
-		lines.push(options.existingGlobal.trim() ? options.existingGlobal : `(当前为空；建议参考结构:\n${GLOBAL_TEMPLATE.trim()})`);
+		lines.push(options.existingGlobal.trim() ? sanitizeUntrustedText(options.existingGlobal) : `(当前为空；建议参考结构:\n${GLOBAL_TEMPLATE.trim()})`);
 		lines.push("</existing_global_memory>");
 	}
 
 	if (options.scopes.includes("project")) {
 		lines.push("");
 		lines.push("<existing_project_memory>");
-		lines.push(options.existingProject.trim() ? options.existingProject : `(当前为空；建议参考结构:\n${PROJECT_TEMPLATE.trim()})`);
+		lines.push(options.existingProject.trim() ? sanitizeUntrustedText(options.existingProject) : `(当前为空；建议参考结构:\n${PROJECT_TEMPLATE.trim()})`);
 		lines.push("</existing_project_memory>");
 	}
 
@@ -654,6 +654,14 @@ export class MemoryConsolidator {
 		const projectPath = getMemoryPathForScope("project", request.cwd, this.agentDir);
 		const existingGlobal = readMemoryFile(globalPath);
 		const existingProject = readMemoryFile(projectPath);
+		for (const scope of scopes) {
+			const check = validateMemoryContent(scope === "global" ? existingGlobal : existingProject);
+			if (!check.ok) return finish({
+				status: "error", trigger: request.trigger, mode: request.mode, dryRun,
+				summary: `${scope} 记忆未通过检查，已取消整理。请在本地检查文件。`,
+				changes: [], durationMs: elapsed(),
+			});
+		}
 		const globalHash = computeSha256(existingGlobal);
 		const projectHash = computeSha256(existingProject);
 

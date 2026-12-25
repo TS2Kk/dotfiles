@@ -1,8 +1,11 @@
+const sensitiveAssignment = /\b(?:authorization|(?:set-)?cookie|(?:[a-z0-9]+_)*(?:api[_-]?key|token|secret|password|passwd))["']?\s*[:=]\s*(?!\[REDACTED\])\S[^\r\n]*/gi;
+
 const SECRET_REDACTION_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 	[
 		/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
 		"[REDACTED_PRIVATE_KEY]",
 	],
+	[sensitiveAssignment, "[REDACTED]"],
 	[/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [REDACTED]"],
 	[/([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi, "$1[REDACTED]$3"],
 	[
@@ -18,6 +21,7 @@ const SECRET_REDACTION_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 
 const HARD_SECRET_PATTERNS: ReadonlyArray<RegExp> = [
+	new RegExp(sensitiveAssignment.source, "i"),
 	/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
 	/\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bpoa]-[A-Za-z0-9-]{10,}|sk-(?:ant|proj)-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{24,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b/,
 	/\b\d{8,10}:[A-Za-z0-9_-]{35}\b/,
