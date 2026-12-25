@@ -1,9 +1,7 @@
 """Kitty smart paste kitten for Ctrl+Shift+V.
 
-When the active Kitty window (directly or inside tmux) is running Pi Agent and
-the clipboard holds an image (or local image file URI), forward the paste to Pi
-so image pasting works seamlessly with Ctrl+Shift+V. In all other cases, fall
-back to Kitty's native paste_from_clipboard.
+Forward image data requests to the foreground Neovim or Pi session, including
+inside tmux. Leave text pastes to Kitty.
 """
 
 from __future__ import annotations
@@ -144,12 +142,12 @@ def _title_looks_like_pi(title: str) -> bool:
     return stripped == "π" or stripped.startswith("π ") or stripped.startswith("π-")
 
 
-def _tmux_active_pane_is_pi(client_pids: set[int]) -> bool:
+def _tmux_active_app(client_pids: set[int]) -> str | None:
     raw = _run_cmd(
         ["tmux", "list-clients", "-F", "#{client_pid}\t#{pane_current_command}\t#{pane_title}\t#{pane_pid}"]
     )
     if not raw:
-        return False
+        return None
 
     matched_rows: list[tuple[str, str, int]] = []
     all_rows: list[tuple[str, str, int]] = []
@@ -169,21 +167,18 @@ def _tmux_active_pane_is_pi(client_pids: set[int]) -> bool:
 
     candidates = matched_rows if matched_rows else (all_rows if len(all_rows) == 1 else [])
     for cmd, pane_title, pane_pid in candidates:
+        if cmd == "nvim" and matched_rows:
+            return "nvim"
         if cmd == "pi" or _title_looks_like_pi(pane_title):
-            return True
+            return "pi"
         if _proc_tree_contains_pi(pane_pid):
-            return True
-    return False
+            return "pi"
+    return None
 
 
-def _window_is_running_pi(window: Any) -> bool:
+def _window_app(window: Any) -> str | None:
     title = getattr(window, "title", "") or ""
-    if _title_looks_like_pi(title):
-        return True
-
     child = getattr(window, "child", None)
-    if child is None:
-        return False
 
     fg_procs = getattr(child, "foreground_processes", None) or []
     tmux_pids: set[int] = set()
@@ -192,8 +187,10 @@ def _window_is_running_pi(window: Any) -> bool:
     for proc in fg_procs:
         cmdline = proc.get("cmdline") if isinstance(proc, dict) else getattr(proc, "cmdline", None)
         pid = proc.get("pid") if isinstance(proc, dict) else getattr(proc, "pid", None)
+        if cmdline and os.path.basename(cmdline[0]) == "nvim":
+            return "nvim"
         if cmdline and _cmdline_is_pi(cmdline):
-            return True
+            return "pi"
         if cmdline and os.path.basename(cmdline[0]).lower() == "tmux":
             has_tmux = True
             if isinstance(pid, int):
@@ -203,14 +200,16 @@ def _window_is_running_pi(window: Any) -> bool:
     if isinstance(root_pid, int):
         root_cmdline = _read_proc_cmdline(root_pid)
         if _cmdline_is_pi(root_cmdline):
-            return True
+            return "pi"
         if root_cmdline and os.path.basename(root_cmdline[0]).lower() == "tmux":
             has_tmux = True
             tmux_pids.add(root_pid)
 
-    if has_tmux and _tmux_active_pane_is_pi(tmux_pids):
-        return True
-    return False
+    if has_tmux:
+        app = _tmux_active_app(tmux_pids)
+        if app:
+            return app
+    return "pi" if _title_looks_like_pi(title) else None
 
 
 def main(args: list[str]) -> str:
@@ -220,7 +219,12 @@ def main(args: list[str]) -> str:
 @result_handler(no_ui=True)
 def handle_result(args: list[str], answer: str | None, target_window_id: int, boss: Any) -> None:
     window = boss.window_id_map.get(target_window_id) or boss.active_window
-    if window is not None and _window_is_running_pi(window):
+    app = _window_app(window) if window is not None else None
+    if app == "nvim" and _has_image_mime(_clipboard_mime_types()):
+        # CSI-u Ctrl+Shift+V. Never send the image bytes as terminal input.
+        window.write_to_child(b"\x1b[118;6u")
+        return
+    if app == "pi":
         mime_types = _clipboard_mime_types()
         if _has_image_mime(mime_types):
             # Send Ctrl+V (0x16), which passes cleanly through both direct Kitty and tmux

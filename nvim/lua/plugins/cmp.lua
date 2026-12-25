@@ -17,6 +17,7 @@ return {
 
       require("luasnip.loaders.from_vscode").lazy_load()
 
+      cmp.register_source("obsidian", require("core.obsidian").source)
       cmp.setup({
         snippet = {
           expand = function(args)
@@ -59,6 +60,7 @@ return {
           end, { "i", "s" }),
         }),
         sources = cmp.config.sources({
+          { name = "obsidian", priority = 1100 },
           { name = "nvim_lsp", keyword_length = 1 },
           { name = "luasnip", keyword_length = 2 },
           { name = "path" },
@@ -96,6 +98,7 @@ return {
               TypeParameter = "󰅲",
             }
             local source_names = {
+              obsidian = "[Vault]",
               nvim_lsp = "[LSP]",
               luasnip = "[Snip]",
               buffer = "[Buf]",

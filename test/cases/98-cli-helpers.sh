@@ -209,5 +209,24 @@ with tempfile.TemporaryDirectory(prefix="smart-paste-") as td:
                 os.environ["WAYLAND_DISPLAY"] = old_wl
     finally:
         sp._run_cmd = orig_run
+
+sent = []
+child = types.SimpleNamespace(foreground_processes=[{'pid': 81, 'cmdline': ['tmux']}])
+window = types.SimpleNamespace(child=child, title='', write_to_child=sent.append)
+boss = types.SimpleNamespace(window_id_map={1: window}, paste_from_clipboard=lambda: sent.append('native'))
+sp._clipboard_mime_types = lambda: ['image/png']
+sp._run_cmd = lambda args: b'75\tpi\tpi\t20\n81\tnvim\tnotes\t15\n'
+sp.handle_result([], None, 1, boss)
+assert sent.pop() == b'\x1b[118;6u'
+child.foreground_processes = [{'pid': 15, 'cmdline': ['/usr/bin/nvim']}]
+sp.handle_result([], None, 1, boss)
+assert sent.pop() == b'\x1b[118;6u'
+child.foreground_processes = [{'pid': 75, 'cmdline': ['pi']}]
+sp.handle_result([], None, 1, boss)
+assert sent.pop() == b'\x16'
+child.foreground_processes = [{'pid': 15, 'cmdline': ['nvim']}]
+sp._clipboard_mime_types = lambda: ['text/plain']
+sp.handle_result([], None, 1, boss)
+assert sent == ['native']
 PY
 pass 'kitty/smart_paste.py 核心 MIME/进程/标题/URI 判定通过'

@@ -28,10 +28,23 @@ return {
     priority = 1000,
     lazy = false,
     init = function()
+      -- tmux may drop the underline color carrying Kitty's placement ID.
+      -- Snacks sets filetype=image just before allocating the full-size preview.
+      -- Isolate its image ID from both existing and future Markdown placements.
+      vim.api.nvim_create_autocmd("FileType", {
+        pattern = "image",
+        callback = function()
+          if not vim.env.TMUX then return end
+          local images = Snacks.image.image
+          images.clear()
+          vim.schedule(images.clear)
+        end,
+      })
       vim.api.nvim_create_autocmd("FileType", {
         pattern = "markdown",
         callback = function(ev)
           local buf = ev.buf
+          require("core.obsidian").attach(buf)
           Snacks.image.terminal.detect(function()
             if not vim.api.nvim_buf_is_loaded(buf) or vim.bo[buf].filetype ~= "markdown"
               or vim.b[buf].snacks_image_attached or not Snacks.image.terminal.env().placeholders then
@@ -107,24 +120,22 @@ return {
       image = {
         enabled = true,
         -- Obsidian links are relative to the vault, even in nested notes.
-        resolve = function(file, src)
-          local bare = not src:find("/", 1, true)
-          if file == "" or (not bare and not src:match("^附件/[^/]+$")) then return end
-          local vault = vim.fs.root(file, ".obsidian")
-          if not vault then return end
-          if bare then
-            local local_path = vim.fs.dirname(file) .. "/" .. src
-            if vim.fn.filereadable(local_path) == 1 then return local_path end
-            src = "附件/" .. src
-          end
-          local path = vault .. "/" .. src
-          if vim.fn.filereadable(path) == 1 then return path end
-        end,
+        resolve = require("core.obsidian").resolve,
         -- Attach only to Markdown via the FileType callback above.
         doc = {
           enabled = false,
           max_width = 80,
           max_height = 30,
+          auto_resize = true,
+          on_update_pre = function(placement)
+            -- Virtual lines share the text area with signs, numbers and indentation.
+            local width = 80
+            for _, win in ipairs(placement:wins()) do
+              local info = vim.fn.getwininfo(win)[1]
+              width = math.min(width, info.width - info.textoff - placement.opts.pos[2])
+            end
+            placement.opts.max_width = math.max(1, width)
+          end,
           -- Put images below their editable links. Snacks expects a predicate here.
           conceal = function() return false end,
         },
