@@ -198,7 +198,15 @@ async function chooseSummary(ctx: ExtensionContext) {
 	}
 }
 
-const instructions = "保留目标、约束、用户决策、关键文件与行号、验证结果、未决问题及下一步。区分 [observed]、[inferred]、[unverified] 和 [refuted]，不要把假设写成事实。避免记录敏感值。";
+const instructions = [
+	"仅输出纯文本摘要，不要调用任何工具。",
+	"按以下 4 块精简结构组织，保留后续无缝续作所需的最小高密度状态：",
+	"1. 目标与约束：用户的原始目标、已确认的方案决策、硬边界与范围限制。",
+	"2. 已验证进展与关键文件：精确文件路径/符号/行号、已完成的改动，以及实际执行过的命令与 [observed] 通过/失败结果。",
+	"3. 已证伪方向与避坑：明确标注 [refuted] 的错误假设或死路及原因，防止压缩后重复踩坑。",
+	"4. 未决事项与下一步：待完成项、当前阻塞、[unverified] 假设及紧接着要执行的最小动作。",
+	"严格区分 [observed]、[inferred]、[unverified] 与 [refuted]，绝不把推测写成事实；丢弃冗长原始日志与已过期的中间尝试；严禁记录任何凭据、Token、密钥或敏感环境变量值。",
+].join("\n");
 
 async function showHistory(ctx: ExtensionContext, last: string) {
 	const records = ctx.sessionManager.getBranch().filter(e => e.type === "compaction");

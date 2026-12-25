@@ -94,6 +94,11 @@ try {
   box.setText('');
   offer('另一个会话','other');
   assert.doesNotMatch(preview(), /另一个会话/);
+  const emojiPred = 'a'.repeat(119) + '🚀';
+  offer(emojiPred);
+  assert.match(preview(), /🚀/);
+  await result.extensions[1].handlers.get('session_start')[0]({}, ctx);
+  assert.doesNotMatch(preview(), /🚀/);
   offer('如何验证界面宽度和多行显示？');
   for (const width of [12,15,20,40]) assert.ok(box.render(width).every(line=>visibleWidth(line)===width));
   let submitted;

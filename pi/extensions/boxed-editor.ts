@@ -451,7 +451,7 @@ class BoxedEditor extends CustomEditor {
 	setPrediction(value: unknown): void {
 		const offer = value as { sessionId?: string; text?: string } | undefined;
 		const text = offer?.text;
-		this.prediction = text && text.length <= 120 && !/^[!/@]|[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text) &&
+		this.prediction = text && [...text].length <= 120 && !/^[!/@]|[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text) &&
 			offer.sessionId === this.ctx.sessionManager.getSessionId() ? text : "";
 		this.redraw();
 	}
@@ -615,6 +615,7 @@ class BoxedEditor extends CustomEditor {
 export default function boxedEditorExtension(pi: ExtensionAPI): void {
 	let editor: BoxedEditor | undefined;
 	pi.events.on("conversation:prediction", data => editor?.setPrediction(data));
+	pi.on("session_start", () => editor?.setPrediction(undefined));
 	pi.on("session_switch", () => editor?.setPrediction(undefined));
 	// Pi awaits every session_start handler (including Powerline) before discovery.
 	// A timer can fire during another extension's asynchronous startup.

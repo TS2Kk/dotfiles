@@ -554,7 +554,13 @@ export default function subagentControlsExtension(pi: ExtensionAPI): void {
 		preview,
 		getControlsConfig: () => controlsConfig,
 		setControlsConfig: (next: SubagentControlsConfig) => {
-			if ((controlsConfig.predictNext && !next.predictNext) || controlsConfig.predictionModel !== next.predictionModel) pi.events.emit("conversation:hide-prediction", {});
+			if (
+				(controlsConfig.predictNext && !next.predictNext) ||
+				controlsConfig.predictionModel !== next.predictionModel ||
+				controlsConfig.predictionThinking !== next.predictionThinking
+			) {
+				pi.events.emit("conversation:hide-prediction", {});
+			}
 			controlsConfig = next;
 		},
 		reloadControlsConfig,

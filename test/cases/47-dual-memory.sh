@@ -661,12 +661,15 @@ try {
 	const chat = {
 		mode: "tui", hasUI: true, isProjectTrusted: () => true, isIdle: () => true, model: chatModel,
 		sessionManager: { getSessionId: () => "demo", getBranch: () => [
+			{ type: "message", message: { role: "user", content: "先修一下输入框" } },
+			{ type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "已定位到旧问题" }] } },
 			{ type: "message", message: { role: "user", content: "额度显示\nCookie: " + "private_input" } },
-			{ type: "message", message: { role: "toolResult", content: "private_input" } },
+			{ type: "message", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "call-1", name: "bash", arguments: { command: "pnpm test" } }] } },
+			{ type: "message", message: { role: "toolResult", toolCallId: "call-1", toolName: "bash", isError: true, content: [{ type: "text", text: "private_input" }] } },
 			{ type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "已完成" }] } },
 		] },
 		modelRegistry: { ...fakeCtx.modelRegistry, streamSimple(model, context, options) {
-			dispatched.push([model.id, context.systemPrompt, options.reasoning]);
+			dispatched.push([model.id, context.systemPrompt, options.reasoning, context.messages[0].content, options.maxTokens]);
 			calls++;
 			assert.doesNotMatch(JSON.stringify(context), /private_input/);
 			assert.match(JSON.stringify(context), /\[REDACTED\]/);
@@ -676,6 +679,15 @@ try {
 	await hints.generate(chat);
 	assert.equal(name, answer.title);
 	assert.equal(prediction, undefined);
+	const titleDispatch = dispatched.at(-1);
+	assert.match(titleDispatch[1], /标题/);
+	assert.doesNotMatch(titleDispatch[1], /next/);
+	const promptContext = JSON.parse(titleDispatch[3]);
+	assert.equal(promptContext.task, "先修一下输入框");
+	assert.deepEqual(promptContext.recent_messages.map(m => m.role), ["user", "assistant", "user", "assistant"]);
+	assert.match(promptContext.recent_messages[2].text, /\[REDACTED\]/);
+	assert.deepEqual(promptContext.recent_actions, [{ name: "bash", target: "pnpm test", status: "error" }]);
+	assert.doesNotMatch(titleDispatch[3], /private_input/);
 	await hints.generate(chat);
 	assert.equal(calls, 1);
 	saveControlsConfigPatch({ predictNext: true }, agentDir);
@@ -685,6 +697,11 @@ try {
 	await pending;
 	assert.equal(name, "手动命名");
 	assert.equal(prediction, answer.next);
+	const combinedDispatch = dispatched.at(-1);
+	assert.match(combinedDispatch[1], /NO_PREDICTION/);
+	assert.match(combinedDispatch[1], /JSON/);
+	assert.match(combinedDispatch[1], /title/);
+	assert.match(combinedDispatch[1], /next/);
 	answer.next = "!unsafe";
 	await hints.generate(chat);
 	assert.equal(prediction, undefined);
@@ -722,6 +739,54 @@ try {
 	chat.modelRegistry.streamSimple = () => { throw new Error("private_input"); };
 	await hints.generate(chat);
 	assert.equal(prediction, undefined);
+	name = "手动命名";
+	chat.modelRegistry.streamSimple = () => ({ result: async () => ({ stopReason: "stop", content: "NO_PREDICTION." }) });
+	await hints.generate(chat);
+	assert.equal(prediction, undefined);
+	const shared = dispatched.at(-1);
+	assert.equal(JSON.parse(shared[3]).recent_actions.at(-1).status, "error");
+	assert.equal(shared[0], fakeModel.id);
+	assert.match(shared[1], /NO_PREDICTION/);
+
+	// Regression: plain-text prediction containing JSON snippet is preserved; ZWJ/hidden chars don't kill context;
+	// short ASCII follow-up in a Chinese thread keeps language="zh"; thinking title gets 4096 maxTokens.
+	const zwjEmoji = "\u{1F468}\u200D\u{1F4BB}";
+	const emojiBranch = [
+		{ type: "message", message: { role: "user", content: `先修一下配置\u200b和表情${zwjEmoji}` } },
+		{ type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: `已处理${zwjEmoji}` }] } },
+		{ type: "message", message: { role: "user", content: "ok" } },
+		{ type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "下一步看 dual-memory.json" }] } },
+	];
+	let regressionReply = '把 {"autoTitle": false} 加到 dual-memory.json';
+	const regChat = {
+		...chat,
+		sessionManager: { getSessionId: () => "demo", getBranch: () => emojiBranch },
+		modelRegistry: {
+			...fakeCtx.modelRegistry,
+			streamSimple(model, context, options) {
+				dispatched.push([model.id, context.systemPrompt, options.reasoning, context.messages[0].content, options.maxTokens]);
+				return { result: async () => ({ usage: {}, stopReason: "stop", content: regressionReply }) };
+			},
+		},
+	};
+	name = "手动命名";
+	saveControlsConfigPatch({ predictNext: true, predictionModel: undefined, predictionThinking: "off" }, agentDir);
+	await hints.generate(regChat);
+	assert.equal(prediction, regressionReply);
+	const regPayload = JSON.parse(dispatched.at(-1)[3]);
+	assert.equal(regPayload.language, "zh");
+	assert.doesNotMatch(dispatched.at(-1)[3], /[\u200B-\u200F]/);
+	name = undefined;
+	titleSpec = "magpie/" + fakeModel.id;
+	saveControlsConfigPatch({ predictNext: false }, agentDir);
+	regressionReply = "修复配置与表情过滤";
+	await hints.generate(regChat);
+	assert.equal(name, "修复配置与表情过滤");
+	assert.equal(dispatched.at(-1)[4], 4096);
+	name = undefined;
+	titleSpec = "/malformed";
+	await hints.generate(regChat);
+	assert.equal(name, undefined);
 
 	// inspectMemoryFile reports overLimit accurately
 	const status = inspectMemoryFile("project", getProjectMemoryPath(projDir, agentDir), 10, 0.8);
