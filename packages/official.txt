@@ -67,6 +67,9 @@ gtk4-layer-shell
 hmcl-bin
 htop
 hyprland
+hyprland-protocols
+hyprtoolkit-lua-git
+hyprwayland-scanner
 inxi
 jadx
 jdk21-openjdk

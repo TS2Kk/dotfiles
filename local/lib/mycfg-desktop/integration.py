@@ -558,7 +558,7 @@ def maintenance(workspace):
     result = [workspace_check]
     for label, (script, *args) in checks:
         try:
-            proc = run(str(workspace.repo / script), *args, check=False)
+            proc = run(str(workspace.repo / script), *args, check=False, timeout=15)
             code, out, error = proc.returncode, proc.stdout.strip(), proc.stderr.strip()
             state = "ok" if code == 0 and not error else "error"
             if label == "Migrations" and not error:

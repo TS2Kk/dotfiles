@@ -1,6 +1,6 @@
 [Unit]
 Description=Release ThinkPad charge start threshold after UPower disables charge limit
-After=local-fs.target
+After=local-fs.target upower.service
 
 [Service]
 Type=oneshot

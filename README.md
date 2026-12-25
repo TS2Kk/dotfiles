@@ -102,7 +102,7 @@ Hyprland（`Super` 即 `Mod`，定义在 [`hypr/binds.lua`](hypr/binds.lua)）�
 
 Hyprland 的 Portal 路由定义在 [`xdg-desktop-portal/hyprland-portals.conf`](xdg-desktop-portal/hyprland-portals.conf)：文件选择走 `luciole;gtk;`，访问授权与通知走 `gtk;`，截图 / 录屏 / 全局快捷键全部走原生 `hyprland;`。旧的 `niri-portals.conf` 与 `niri-screenshare` 生成的通用 `portals.conf` 已退役，由迁移按哈希清理。 [Manggo 安装与故障处理](docs/manggo.md) · [历史屏幕共享验收（Niri，已归档）](archive/niri-kanshi/docs/screencast-acceptance.md)
 
-tmux：前缀 `Ctrl+x`（连按两次透传字面 `Ctrl+x`；另有兼容前缀 `Ctrl+b`）。开启 `extended-keys`，配合 Kitty 以 CSI u 发送组合键实现无前缀高频快捷键：`Ctrl+1~9` 直切窗口、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换上/下窗口、`Alt+t` 新建窗口、`Alt+w` 关闭当前 pane、`Alt+h/j/k/l` 切换 pane、`Alt+-` / `Alt+\` 上下/左右分屏。默认开鼠标，选中即复制到系统剪贴板。
+tmux：前缀 `Ctrl+x`（连按两次透传字面 `Ctrl+x`；已移除副前缀 `Ctrl+b` 以避免与 Pi 冲突）。开启 `extended-keys`，配合 Kitty 以 CSI u 发送组合键实现无前缀高频快捷键：`Ctrl+1~9` 直切窗口、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换上/下窗口、`Alt+t` 新建窗口、`Alt+w` 关闭当前 pane、`Alt+h/j/k/l` 切换 pane、`Alt+-` / `Alt+\` 上下/左右分屏。默认开鼠标，选中即通过 OSC 52 复制到系统剪贴板。
 
 nvim：
 
@@ -357,6 +357,6 @@ zsh 补全在 `local/completions/_ctfrun`（两个脚本共用，靠 `#compdef c
 
 安全性边界：和 docker 同一批内核机制（namespace + seccomp + caps），**挡不住内核 0day**；当前目录可写，别把唯一原件放进去跑；联网档下样本以你的网络身份对外发流量；默认断网档下样本仍可经宿主代理访问 `libc.rip`（仅此一个目标）。
 
-## Pi Telegram
+## Pi Telegram（已封存）
 
-`systemd/user/pi-telegram.service` 与 `.d/`（`proxy.conf` 配置 7897 代理 + `NODE_USE_ENV_PROXY=1`，`override.conf` 保留 `OOMPolicy=continue`）均由 MANIFEST 管理，已替代退役归档的 `hermes-gateway.service`。启动器位于 `local/bin/pi-telegram-daemon`，与全局 Pi Agent 配置隔离在 `~/.pi/telegram`。
+Pi Telegram 远程入口（`pi-telegram/`、`local/bin/pi-telegram-daemon` 与 `systemd/user/pi-telegram.service*`）已停用并封存至 [`archive/pi-telegram/`](archive/pi-telegram/)，不再随 `MANIFEST.tsv` 部署；本机残留托管文件可由迁移 `migrations/20261225160000-retire-pi-telegram.sh` 按哈希安全清理。

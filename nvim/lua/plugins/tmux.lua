@@ -8,9 +8,9 @@ return {
       navigation = {
         enable_default_keybindings = true,
       },
-      -- Ctrl-方向键 调整大小（同时适配 nvim 和 tmux）
+      -- 禁用默认 Alt-hjkl 缩放（由 tmux 占用）；窗口缩放使用 keymaps.lua 中的 Ctrl-方向键
       resize = {
-        enable_default_keybindings = true,
+        enable_default_keybindings = false,
       },
       -- 剪贴板同步
       copy_sync = {

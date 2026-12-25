@@ -91,6 +91,11 @@
   "writeProtectedPaths": [
     "~/.pi/agent/AGENTS.md",
     "~/.pi/agent/APPEND_SYSTEM.md",
+    "~/.pi/agent/mcp-adapter.json",
+    "~/.pi/agent/models.json",
+    "~/.pi/agent/context-sync.py",
+    "~/.pi/agent/dual-memory.json",
+    "~/.pi/agent/prompts/*",
     "~/.pi/agent/skills/*",
     "~/.pi/agent/extensions/*",
     "~/.pi/agent/agents/*",

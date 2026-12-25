@@ -46,9 +46,11 @@ while IFS= read -r line; do
 done < "$manifest"
 
 # 活跃 systemd 配置必须进入部署清单，防止文件存在但恢复时遗漏。
-while IFS= read -r -d '' file; do
-  src="${file#"$ROOT/"}"
-  awk -F '\t' -v src="$src" '$1 == src { found=1 } END { exit !found }' "$manifest" ||
-    fail 'systemd 配置纳入 MANIFEST' "$src"
-  pass "systemd 部署覆盖：$src"
-done < <(find "$ROOT/systemd/user" -type f -print0)
+if [[ -d "$ROOT/systemd/user" ]]; then
+  while IFS= read -r -d '' file; do
+    src="${file#"$ROOT/"}"
+    awk -F '\t' -v src="$src" '$1 == src { found=1 } END { exit !found }' "$manifest" ||
+      fail 'systemd 配置纳入 MANIFEST' "$src"
+    pass "systemd 部署覆盖：$src"
+  done < <(find "$ROOT/systemd/user" -type f -print0)
+fi

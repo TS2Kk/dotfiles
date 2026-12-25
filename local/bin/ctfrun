@@ -23,9 +23,9 @@
 #       发流量（扫描/攻击内网、当跳板都会被追溯到你的链路），只在题目确实需要
 #       连服务器时用。
 #
-# 隔离: 家目录换成空 tmpfs，只注入"当前目录" -> 看不到 ~/.ssh、~/.hermes、
-#       ~/Documents；无 DBus/声音/3D；丢光 capability；禁止 setuid 提权；
-#       seccomp 过滤危险 syscall；进程数上限 2000。
+# 隔离: 家目录换成空 tmpfs，只注入"当前目录" -> 看不到 ~/.ssh、~/.pi、
+#       ~/Documents；隔离 /run/user/$UID；无 DBus/声音/3D；丢光 capability；
+#       禁止 setuid 提权；seccomp 过滤危险 syscall；进程数上限 2000。
 
 set -euo pipefail
 

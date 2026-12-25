@@ -517,8 +517,15 @@ export default function tmuxKittyImagesExtension(pi: ExtensionAPI): void {
 		uploadedIds.push(id);
 		while (uploadedIds.length > MAX_UPLOADED_IDS) {
 			const evicted = uploadedIds.shift();
-			if (evicted !== undefined && supportsKittyUnicodePlaceholders()) {
-				writeKittyCommand(`\x1b_Ga=d,d=I,i=${evicted},q=2\x1b\\`);
+			if (evicted !== undefined) {
+				for (const [key, thumb] of uploadedCache) {
+					if (thumb.imageId === evicted) {
+						uploadedCache.delete(key);
+					}
+				}
+				if (supportsKittyUnicodePlaceholders()) {
+					writeKittyCommand(`\x1b_Ga=d,d=I,i=${evicted},q=2\x1b\\`);
+				}
 			}
 		}
 	}

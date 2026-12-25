@@ -10,8 +10,8 @@ description: 维护本机 TS2Kk/dotfiles 仓库改动、MANIFEST.tsv 单文件�
 ## 改动规范
 
 - 新增/迁移文件必须在 `MANIFEST.tsv` 中**逐文件**或按**仓库独占子目录**登记，严禁把含运行态文件的父目录（如 `~/.pi/agent`）整目录登记。
-- 每条 4 列（可选第 5 列 `state`）、Tab 分隔、字段无首尾空格、LF 换行：
-  `仓库相对路径	目标部署路径	user|root	说明	[state]`
+- 每条 4 列（可选第 5 列 `state` 或 `mirror`）、Tab 分隔、字段无首尾空格、LF 换行：
+  `仓库相对路径	目标部署路径	user|root	说明	[state|mirror]`
 - 路径与说明保持准确，不重复登记同一目标路径。
 
 ## 应用与验证

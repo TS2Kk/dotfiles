@@ -39,7 +39,6 @@ tmux_conf_new_session_prompt=false
 
 
 # -- display -------------------------------------------------------------------
-tmux_conf_theme_24b_colour=true
 ## -- color scheme: Carbon / GitHub Dark ---------------------------------------
 gh_canvas="#0d1117"
 gh_surface="#161b22"
@@ -427,7 +426,7 @@ unbind C-b
 set -s set-clipboard on
 set -g allow-passthrough on
 set -g focus-events on
-set -ga update-environment " WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_RUNTIME_DIR"
+set -ga update-environment " WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_RUNTIME_DIR HYPRLAND_INSTANCE_SIGNATURE"
 
 # 无前缀高频快捷键（保留 C-x 处理低频操作，避开 Kitty / Nvim 等已用按键）
 bind -n C-1 select-window -t :=1

@@ -7,6 +7,7 @@ inside tmux. Leave text pastes to Kitty.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -233,7 +234,7 @@ def handle_result(args: list[str], answer: str | None, target_window_id: int, bo
             return
         uri_image_paths = _read_clipboard_uri_image_paths(mime_types)
         if uri_image_paths:
-            window.paste_text(" ".join(uri_image_paths))
+            window.paste_text(" ".join(shlex.quote(p) for p in uri_image_paths))
             return
 
     boss.paste_from_clipboard()

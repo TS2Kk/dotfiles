@@ -68,7 +68,6 @@ permission:
     "nm *": allow
     "strings *": allow
     "checksec *": allow
-    "ldd *": allow
     "rabin2 *": allow
 ---
 

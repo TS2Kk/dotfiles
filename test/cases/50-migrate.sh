@@ -416,3 +416,40 @@ PATH="$retire_stub_dir:$PATH" run_retire "$retire_home" "$retire_state" run >/de
   fail '无退役文件时 runner 幂等执行成功'
 [[ -f "$retire_state/$retire_migration" ]] || fail '幂等执行写入 marker'
 pass '无退役文件时 runner 幂等执行成功并写 marker'
+
+# 封存退役的 Pi Telegram：哈希匹配删除、用户修改与 telegram.json 保留、幂等
+tg_migration=20261225160000-retire-pi-telegram.sh
+tg_repo="$tmp/tg-retire-repo"
+tg_home="$tmp/tg-retire-home"
+mkdir -p "$tg_repo/migrations" \
+         "$tg_home/.config/systemd/user/pi-telegram.service.d" \
+         "$tg_home/.local/bin" \
+         "$tg_home/.pi/telegram/extensions/pi-permission-system"
+cp -- "$ROOT/migrations/$tg_migration" "$tg_repo/migrations/"
+printf 'hypr/hyprland.lua\t~/.config/hypr/hyprland.lua\tuser\tfixture\n' > "$tg_repo/MANIFEST.tsv"
+cp -- "$ROOT/archive/pi-telegram/systemd/user/pi-telegram.service" "$tg_home/.config/systemd/user/pi-telegram.service"
+cp -- "$ROOT/archive/pi-telegram/systemd/user/pi-telegram.service.d/proxy.conf" "$tg_home/.config/systemd/user/pi-telegram.service.d/proxy.conf"
+cp -- "$ROOT/archive/pi-telegram/systemd/user/pi-telegram.service.d/override.conf" "$tg_home/.config/systemd/user/pi-telegram.service.d/override.conf"
+cp -- "$ROOT/archive/pi-telegram/local/bin/pi-telegram-daemon" "$tg_home/.local/bin/pi-telegram-daemon"
+cp -- "$ROOT/archive/pi-telegram/pi-telegram/AGENTS.md" "$tg_home/.pi/telegram/AGENTS.md"
+cp -- "$ROOT/archive/pi-telegram/pi-telegram/codex-guardian.policy.json" "$tg_home/.pi/telegram/codex-guardian.policy.json"
+printf '{"botToken":"keep"}\n' > "$tg_home/.pi/telegram/telegram.json"
+printf '// customized\n' > "$tg_home/.pi/telegram/settings.json"
+
+tg_state="$tmp/tg-retire-state"
+HOME="$tg_home" MYCONFIG_REPO="$tg_repo" MYCONFIG_STATE_DIR="$tg_state" \
+  "$ROOT/tool/mycfg-migrate" run --apply >/dev/null || fail 'Pi Telegram 退役迁移执行成功'
+for removed in \
+  "$tg_home/.config/systemd/user/pi-telegram.service" \
+  "$tg_home/.config/systemd/user/pi-telegram.service.d/proxy.conf" \
+  "$tg_home/.config/systemd/user/pi-telegram.service.d/override.conf" \
+  "$tg_home/.local/bin/pi-telegram-daemon" \
+  "$tg_home/.pi/telegram/AGENTS.md" \
+  "$tg_home/.pi/telegram/codex-guardian.policy.json"; do
+  [[ ! -e "$removed" ]] || fail '已删除匹配的 Pi Telegram 退役文件' "$removed"
+done
+[[ ! -d "$tg_home/.config/systemd/user/pi-telegram.service.d" ]] || fail '清理空的 pi-telegram.service.d'
+[[ -f "$tg_home/.pi/telegram/telegram.json" ]] || fail '保留用户私密运行态 telegram.json'
+assert_eq '// customized' "$(cat "$tg_home/.pi/telegram/settings.json")" '保留用户修改过的 pi-telegram settings.json'
+[[ -f "$tg_state/$tg_migration" ]] || fail 'Pi Telegram 退役迁移写入 marker'
+pass 'Pi Telegram 退役迁移按哈希清理并保护用户修改与运行态数据'

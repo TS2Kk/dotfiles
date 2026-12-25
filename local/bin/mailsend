@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import mimetypes
 import os
 import shutil
 import smtplib
@@ -32,11 +33,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from email.message import EmailMessage
-from email.utils import formataddr, formatdate, make_msgid
+from email.utils import formataddr, formatdate, getaddresses, make_msgid
 from pathlib import Path
 
 HOME = Path.home()
-TB_DIR = HOME / ".config/thunderbird"
+TB_DIRS = (HOME / ".config/thunderbird", HOME / ".thunderbird")
 DEFAULT_CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME") or (HOME / ".config")) / "mailsend.json"
 DEFAULT_DECRYPTOR = HOME / ".local/lib/mailsend/firefox_decrypt.py"
 
@@ -112,6 +113,14 @@ def load_accounts(config_path: Path | None = None) -> tuple[dict[str, dict], str
         for req_key in ("host", "port", "auth", "login_url", "address"):
             if not merged.get(req_key):
                 raise SystemExit(f"account '{name}' in {path} missing required field '{req_key}'")
+        if merged["auth"] not in ("password", "xoauth2"):
+            raise SystemExit(
+                f"account '{name}' in {path} has unsupported auth '{merged['auth']}' (expected 'password' or 'xoauth2')"
+            )
+        if merged["auth"] == "xoauth2":
+            for req_key in ("token_url", "client_id", "client_secret"):
+                if not merged.get(req_key):
+                    raise SystemExit(f"xoauth2 account '{name}' in {path} missing required field '{req_key}'")
         merged.setdefault("implicit_tls", True)
         merged.setdefault("display", merged["address"].split("@")[0])
         accounts[name] = merged
@@ -145,20 +154,23 @@ def resolve_decryptor() -> list[str]:
     )
 
 
-def find_profile(login_url: str, tb_dir: Path = TB_DIR) -> Path | None:
+def find_profile(login_url: str, tb_dirs: tuple[Path, ...] = TB_DIRS) -> Path | None:
     """Locate the Thunderbird profile whose logins.json holds this login."""
-    for logins in sorted(tb_dir.glob("*/logins.json")):
-        try:
-            data = json.loads(logins.read_text(encoding="utf-8", errors="replace"))
-        except Exception:
+    for tb_dir in tb_dirs:
+        if not tb_dir.is_dir():
             continue
-        for entry in data.get("logins", []):
-            if entry.get("hostname") == login_url:
-                return logins.parent
+        for logins in sorted(tb_dir.glob("*/logins.json")):
+            try:
+                data = json.loads(logins.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                continue
+            for entry in data.get("logins", []):
+                if entry.get("hostname") == login_url:
+                    return logins.parent
     return None
 
 
-def read_credential(profile: Path, login_url: str) -> tuple[str, str]:
+def read_credential(profile: Path, login_url: str, expected_user: str | None = None) -> tuple[str, str]:
     """Return (user, secret) for login_url, decrypted by firefox_decrypt."""
     cmd = [*resolve_decryptor(), "-f", "json", str(profile)]
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -167,12 +179,23 @@ def read_credential(profile: Path, login_url: str) -> tuple[str, str]:
             "credential decryption failed (primary password set?):\n"
             + proc.stderr.strip()[-800:]
         )
+    matches: list[tuple[str, str]] = []
     for entry in json.loads(proc.stdout or "[]"):
         if entry.get("url") == login_url:
             user = entry.get("user") or ""
             secret = entry.get("password") or ""
             if user and secret:
-                return user, secret
+                matches.append((user, secret))
+    if expected_user:
+        exact = [m for m in matches if m[0].lower() == expected_user.lower()]
+        if exact:
+            return exact[0]
+        if len(matches) > 1:
+            raise SystemExit(
+                f"multiple Thunderbird credentials for {login_url}, none matching '{expected_user}'"
+            )
+    if matches:
+        return matches[0]
     raise SystemExit(f"no usable credential found for {login_url}")
 
 
@@ -258,8 +281,13 @@ def build_message(args, acct: dict) -> EmailMessage:
         p = Path(path)
         if not p.is_file():
             raise SystemExit(f"attachment not found: {p}")
+        ctype, encoding = mimetypes.guess_type(p.name)
+        if ctype is None or encoding is not None:
+            maintype, subtype = "application", "octet-stream"
+        else:
+            maintype, subtype = ctype.split("/", 1)
         msg.add_attachment(
-            p.read_bytes(), maintype="application", subtype="octet-stream",
+            p.read_bytes(), maintype=maintype, subtype=subtype,
             filename=p.name,
         )
     return msg
@@ -298,7 +326,10 @@ def main() -> int:
         raise SystemExit(f"unknown account '{sender}' (available: {', '.join(sorted(accounts))})")
     acct = accounts[sender]
     msg = build_message(args, acct)
-    recipients = args.to + args.cc + args.bcc
+    raw_recipients = args.to + args.cc + args.bcc
+    recipients = [addr for _, addr in getaddresses(raw_recipients) if addr]
+    if not recipients:
+        raise SystemExit("no valid recipient email addresses found")
 
     if args.dry_run:
         print(f"account : {sender}  {acct['host']}:{acct['port']}  auth={acct['auth']}")
@@ -310,7 +341,8 @@ def main() -> int:
     profile = find_profile(acct["login_url"])
     if profile is None:
         raise SystemExit(f"no Thunderbird credential for {acct['login_url']}")
-    username, secret = read_credential(profile, acct["login_url"])
+    expected_user = acct.get("username") or acct["address"]
+    username, secret = read_credential(profile, acct["login_url"], expected_user=expected_user)
 
     ctx = ssl.create_default_context()
     if acct["implicit_tls"]:

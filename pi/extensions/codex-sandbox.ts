@@ -15,7 +15,7 @@ import {
 	buildBwrapArgs,
 	buildSanitizedEnv,
 	detectBwrapPath,
-	STANDALONE_OFFLINE_CTFRUN_RE,
+	isStandaloneOfflineCtfrunCommand,
 } from "./shared/bwrap.ts";
 import { classifySandboxFailure, shouldPreflightAllowNet } from "./shared/sandbox-policy.ts";
 
@@ -186,7 +186,7 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 
 			// 2) Standalone offline ctfrun/ctfdbg uses SUID firejail (cannot nest in bwrap no_new_privs)
 			//    and is already its own strict offline sandbox.
-			if (!params.unsandboxed && STANDALONE_OFFLINE_CTFRUN_RE.test(params.command)) {
+			if (!params.unsandboxed && isStandaloneOfflineCtfrunCommand(params.command)) {
 				return hostTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
 			}
 

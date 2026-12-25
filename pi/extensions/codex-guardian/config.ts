@@ -104,8 +104,8 @@ export function getDefaultGuardianConfig(profile: GuardianProfile = "local"): Gu
 		return {
 			reviewer: "auto",
 			profile: "telegram",
-			provider: "opencode-go",
-			model: "deepseek-v4.1-flash-fast",
+			provider: "magpie",
+			model: "rainyun/deepseek-v4.1-flash-1214",
 			thinkingLevel: "low",
 			maxAutoApproveRisk: "low",
 			minAuthorizationForMedium: "high",
@@ -119,8 +119,8 @@ export function getDefaultGuardianConfig(profile: GuardianProfile = "local"): Gu
 	return {
 		reviewer: "auto",
 		profile: "local",
-		provider: "opencode-go",
-		model: "deepseek-v4.1-flash-fast",
+		provider: "magpie",
+		model: "rainyun/deepseek-v4.1-flash-1214",
 		thinkingLevel: "low",
 		maxAutoApproveRisk: "medium",
 		minAuthorizationForMedium: "medium",

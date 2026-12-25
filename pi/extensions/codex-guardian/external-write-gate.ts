@@ -158,6 +158,10 @@ function checkHardProtectedPath(canonicalPath: string, realHome: string): string
 }
 
 function isWorkspaceCarveOut(canonicalPath: string, realCwd: string): string | undefined {
+	const dotGit = resolveCanonicalPath(join(realCwd, ".git"));
+	if (canonicalPath === dotGit) {
+		return "workspace .git";
+	}
 	const carveOuts: ReadonlyArray<{ path: string; label: string }> = [
 		{ path: resolveCanonicalPath(join(realCwd, ".pi")), label: "workspace .pi/" },
 		{ path: resolveCanonicalPath(join(realCwd, ".git", "hooks")), label: "workspace .git/hooks/" },

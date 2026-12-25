@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import stat
 import sys
 import tempfile
@@ -142,8 +143,7 @@ def configure(settings, windows, args):
     if args.summary:
         settings["mycfgContextSummary"] = args.summary
     if args.model:
-        window = windows.get(args.model)
-        if not valid_window(window):
+        if args.window is not None and not valid_window(args.window):
             raise ValueError("模型窗口不可用")
         compaction = mapping(settings.get("compaction", {}), "compaction")
         overrides = mapping(compaction.get("modelOverrides", {}), "modelOverrides")
@@ -151,6 +151,9 @@ def configure(settings, windows, args):
         if args.reset:
             overrides.pop(args.model, None)
         else:
+            window = windows.get(args.model)
+            if not valid_window(window):
+                raise ValueError("模型窗口不可用")
             percent, keep = args.budget
             if not 10 <= percent <= 95 or keep < 0 or budget(window, percent, keep)["keepRecentTokens"] != keep:
                 raise ValueError("触发比例应为 10–95，保留量不得超过触发点的一半")
@@ -168,10 +171,11 @@ def refresh(agent_dir, args):
         lock.mkdir(mode=0o700)
     try:
         # Pi's built-in and extension models need not appear in models.json.
-        if args.window is not None or (not args.model and (args.summary or args.auto or args.costs)):
+        is_non_magpie_reset = bool(args.reset and args.model and not args.model.startswith(f"{PROVIDER}/"))
+        if args.window is not None or is_non_magpie_reset or (not args.model and (args.summary or args.auto or args.costs)):
             original = read_config(settings_path) if settings_path.exists() else {}
             settings = json.loads(json.dumps(original))
-            configure(settings, {args.model: args.window}, args)
+            configure(settings, {args.model: args.window} if args.model else {}, args)
             if settings == original:
                 print("Pi 压缩配置已是最新。")
             elif apply:
@@ -220,6 +224,7 @@ def refresh(agent_dir, args):
 
 
 def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     parser = argparse.ArgumentParser(description="生成 Pi 分档上下文压缩覆盖（install.sh --apply --pi 内部使用）")
     parser.add_argument("--apply", action="store_true", help="保存压缩设置并迁移 Astra 旧窗口，默认只预览")
     parser.add_argument("--agent-dir", type=Path, default=os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent")

@@ -26,6 +26,7 @@ interface TmuxClientInfo {
 	paneId: string;
 	flags: string[];
 	clientPid: number;
+	termname: string;
 }
 
 function sanitize(value: unknown, fallback: string, maxLen = 140): string {
@@ -75,7 +76,7 @@ function listTmuxClients(): TmuxClientInfo[] {
 	try {
 		const out = execFileSync(
 			"tmux",
-			["list-clients", "-F", "#{client_tty}\t#{session_name}\t#{pane_id}\t#{client_flags}\t#{client_pid}"],
+			["list-clients", "-F", "#{client_tty}\t#{session_name}\t#{pane_id}\t#{client_flags}\t#{client_pid}\t#{client_termname}"],
 			{
 				encoding: "utf8",
 				timeout: 300,
@@ -85,7 +86,7 @@ function listTmuxClients(): TmuxClientInfo[] {
 		const clients: TmuxClientInfo[] = [];
 		for (const line of out.split("\n")) {
 			if (!line) continue;
-			const [tty = "", session = "", paneId = "", flagsRaw = "", clientPidRaw = ""] = line.split("\t");
+			const [tty = "", session = "", paneId = "", flagsRaw = "", clientPidRaw = "", termname = ""] = line.split("\t");
 			if (!tty) continue;
 			clients.push({
 				tty,
@@ -93,6 +94,7 @@ function listTmuxClients(): TmuxClientInfo[] {
 				paneId,
 				flags: flagsRaw.split(",").filter(Boolean),
 				clientPid: Number.parseInt(clientPidRaw, 10) || 0,
+				termname,
 			});
 		}
 		return clients;
@@ -212,19 +214,21 @@ function sendKittyOsc99(title: string, body: string, id: string): boolean {
 
 	const tmuxPane = process.env.TMUX_PANE;
 	const clients = listTmuxClients();
-	const paneIsVisible = Boolean(tmuxPane && clients.some((c) => c.paneId === tmuxPane));
-	if (paneIsVisible) {
+	const isClientKitty = (c: TmuxClientInfo): boolean => c.termname.toLowerCase().includes("kitty");
+	const visibleKittyClient = tmuxPane ? clients.find((c) => c.paneId === tmuxPane && isClientKitty(c)) : undefined;
+	if (visibleKittyClient) {
 		process.stdout.write(wrapForTmux(titleSeq));
 		process.stdout.write(wrapForTmux(bodySeq));
 		return true;
 	}
 
-	// Background tmux window/pane: deliver raw OSC 99 straight to the outer Kitty client TTY.
+	// Background tmux window/pane: deliver raw OSC 99 only to an attached Kitty client TTY.
+	const kittyClients = clients.filter(isClientKitty);
 	const mySession = getCurrentTmuxSession();
 	const preferred =
-		clients.find((c) => mySession && c.session === mySession) ??
-		clients.find((c) => c.flags.includes("focused")) ??
-		clients[0];
+		kittyClients.find((c) => mySession && c.session === mySession) ??
+		kittyClients.find((c) => c.flags.includes("focused")) ??
+		kittyClients[0];
 	if (preferred?.tty && writeRawToTty(preferred.tty, raw)) {
 		return true;
 	}

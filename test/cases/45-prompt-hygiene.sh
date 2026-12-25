@@ -13,7 +13,6 @@ import unicodedata
 root = sys.argv[1]
 scan_dirs = [
     os.path.join(root, "pi"),
-    os.path.join(root, "pi-telegram"),
     os.path.join(root, "shared", "skills"),
 ]
 text_exts = {".md", ".json", ".ts", ".js", ".sh", ".py"}

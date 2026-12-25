@@ -22,7 +22,7 @@ return {
     event = { "BufWritePre" },
     opts = {
       formatters_by_ft = {
-        python = { "black", "isort" },
+        python = { "isort", "black" },
         lua = { "stylua" },
         sh = { "shfmt" },
         go = { "gofmt" },

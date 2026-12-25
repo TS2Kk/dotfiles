@@ -4,8 +4,8 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../lib/base-test.sh"
 require_command nvim
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/vault/.obsidian" "$tmp/vault/notes" "$tmp/vault/docs" "$tmp/plain"
-export VAULT="$tmp/vault" NVIM_LOG_FILE="$tmp/nvim.log" DOTFILES="$ROOT"
+mkdir -p "$tmp/vault/.obsidian" "$tmp/vault/notes" "$tmp/vault/docs" "$tmp/plain" "$tmp/state" "$tmp/cache"
+export VAULT="$tmp/vault" NVIM_LOG_FILE="$tmp/nvim.log" DOTFILES="$ROOT" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache"
 # Use a private clipboard fixture, including embedded NUL and CRLF bytes.
 cat > "$tmp/wl-paste" <<'SH'
 #!/bin/sh

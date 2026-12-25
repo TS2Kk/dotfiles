@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -36,8 +36,7 @@ function sanitizeRef(raw: string): string {
 function realWorkdir(cwd: string): string | null {
   if (!cwd) return null;
   try {
-    const real = execFileSync("realpath", [cwd], { encoding: "utf8", timeout: 3000 }).trim();
-    return real || null;
+    return realpathSync(cwd) || null;
   } catch {
     try {
       return resolve(cwd);
@@ -172,8 +171,36 @@ function listCheckpointRefs(
     .slice(0, 10);
 }
 
-function restoreFromCommit(workDir: string, shadowDir: string, commitSha: string): boolean {
+function restoreFromCommit(
+  workDir: string,
+  shadowDir: string,
+  commitSha: string,
+  backupCommit?: string,
+): boolean {
   try {
+    if (backupCommit) {
+      // Remove files tracked in the pre-restore snapshot that did not exist at commitSha
+      // (excluded paths like .env / node_modules are never tracked in backupCommit and stay untouched).
+      const addedRaw = execFileSync(
+        "git",
+        ["diff", "--name-only", "-z", "--diff-filter=A", commitSha, backupCommit],
+        {
+          cwd: workDir,
+          env: { ...process.env, GIT_DIR: shadowDir, GIT_WORK_TREE: workDir },
+          encoding: "utf8",
+          timeout: 10000,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      for (const rel of addedRaw.split("\0")) {
+        if (!rel || rel.startsWith("/") || rel.includes("..")) continue;
+        try {
+          rmSync(join(workDir, rel), { force: true });
+        } catch {
+          // ignore individual unlink failure
+        }
+      }
+    }
     runGit(workDir, shadowDir, ["checkout", "-f", commitSha, "--", "."]);
     return true;
   } catch {
@@ -231,8 +258,8 @@ export default function shadowCheckpoint(pi: ExtensionAPI) {
       if (!ok) return;
 
       const backupRef = `pre-restore-${Date.now()}`;
-      safeSnapshot(workCtx, backupRef, `backup before restore to ${ref}`);
-      const restored = restoreFromCommit(workCtx.workDir, workCtx.shadowDir, commitSha);
+      const backup = safeSnapshot(workCtx, backupRef, `backup before restore to ${ref}`);
+      const restored = restoreFromCommit(workCtx.workDir, workCtx.shadowDir, commitSha, backup.commit);
       if (restored) {
         ctx.ui.notify(`已还原快照 ${ref}（备份 ref: ${backupRef}）`, "info");
       } else {
@@ -291,8 +318,8 @@ export default function shadowCheckpoint(pi: ExtensionAPI) {
             return;
           }
           const backupRef = `pre-restore-${Date.now()}`;
-          safeSnapshot(workCtx, backupRef, `backup before restore to ${ref}`);
-          const restored = restoreFromCommit(workCtx.workDir, workCtx.shadowDir, commitSha);
+          const backup = safeSnapshot(workCtx, backupRef, `backup before restore to ${ref}`);
+          const restored = restoreFromCommit(workCtx.workDir, workCtx.shadowDir, commitSha, backup.commit);
           if (restored) {
             ctx.ui.notify(`已还原快照 ${ref}（备份 ref: ${backupRef}）`, "info");
           } else {

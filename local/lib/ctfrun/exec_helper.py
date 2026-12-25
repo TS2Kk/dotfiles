@@ -5,10 +5,10 @@ import shutil
 import sys
 
 
-def resolve_bare_target(args: list[str]) -> list[str]:
+def resolve_bare_target(args: list[str], mode: str = "run") -> list[str]:
     out = list(args)
-    if out and not out[0].startswith("-") and "/" not in out[0] and os.path.exists(out[0]):
-        if not os.access(out[0], os.X_OK):
+    if out and not out[0].startswith("-") and "/" not in out[0] and os.path.isfile(out[0]):
+        if mode == "run" and not os.access(out[0], os.X_OK):
             sys.exit(f"✗ {out[0]} 存在但没有执行位 -> chmod +x {out[0]}")
         out[0] = "./" + out[0]
     return out
@@ -27,7 +27,7 @@ def main():
     if len(sys.argv) < 2 or sys.argv[1] not in ("run", "dbg"):
         sys.exit("usage: exec_helper.py <run|dbg> [args...]")
     mode = sys.argv[1]
-    args = resolve_bare_target(sys.argv[2:])
+    args = resolve_bare_target(sys.argv[2:], mode=mode)
 
     if mode == "dbg":
         if args and "/" in args[0] and not os.path.exists(args[0]):

@@ -20,7 +20,5 @@
 	email = 63025838+TS2Kk@users.noreply.github.com
 [http]
 	proxy = socks5h://127.0.0.1:7897
-[https]
-	proxy = socks5h://127.0.0.1:7897
 [alias]
 	ida = !cd \"${GIT_PREFIX:-.}\" && \"/opt/ida-pro/tools/teams/git-ida\"

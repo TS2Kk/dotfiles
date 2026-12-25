@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseShellCommand } from "../codex-guardian/execpolicy.ts";
 
 export interface SensitivePathsConfig {
 	secretDirs: string[];
@@ -61,7 +62,7 @@ const FALLBACK_SENSITIVE_PATHS: SensitivePathsConfig = {
 
 const SAFE_ENV_TEMPLATE_RE = /^\.env\.(?:example|sample|template)$/i;
 const SENSITIVE_ENV_KEY_RE =
-	/(?:_API_KEY$|_TOKEN$|_SECRET$|_PASSWORD$|_PRIVATE_KEY$|^OPENAI_|^ANTHROPIC_|^GEMINI_|^GOOGLE_API|^DEEPSEEK_|^GH_TOKEN$|^GITHUB_TOKEN$|^AWS_ACCESS|^AWS_SECRET|^TYPESAFE_)/i;
+	/(?:_API_KEY$|_APIKEY$|_TOKEN$|_SECRET$|_PASSWORD$|_PASSWD$|_PRIVATE_KEY$|_PAT$|_CREDENTIALS$|^OPENAI_|^ANTHROPIC_|^GEMINI_|^GOOGLE_API|^DEEPSEEK_|^GH_TOKEN$|^GITHUB_TOKEN$|^AWS_ACCESS|^AWS_SECRET|^TYPESAFE_)/i;
 const IPC_AND_HOST_ENV_KEYS = new Set([
 	"TMUX",
 	"TMUX_PANE",
@@ -108,9 +109,56 @@ const MAX_ENV_SCAN_DEPTH = 6;
 const MAX_ENV_SCAN_ENTRIES = 20_000;
 const MAX_ENV_FILES = 128;
 
-// Standalone offline ctfrun/ctfdbg invocation (no -n/--net, no shell chaining/redirection).
-export const STANDALONE_OFFLINE_CTFRUN_RE =
-	/^\s*(?:ctfrun|ctfdbg)(?:\s+(?!--net\b)(?!-n\b)[^;&|`$<>()\n]+)*\s*$/;
+// Standalone offline ctfrun/ctfdbg invocation (single simple command, no newlines,
+// no shell chaining/redirection/substitution/unsafe env/variable expansion, and no -n/--net flag).
+export function isStandaloneOfflineCtfrunCommand(command: string): boolean {
+	if (!command || /[\r\n]/.test(command)) return false;
+	// Reject host-side input redirection (`<`), output redirection (`>`), and `$` expansion
+	// outside single quotes (allowing single-quoted GDB expressions like `-ex 'x/10gx $rsp'`).
+	let quote: "'" | '"' | null = null;
+	for (let i = 0; i < command.length; i += 1) {
+		const ch = command[i];
+		if (quote === "'") {
+			if (ch === "'") quote = null;
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === "\\" && i + 1 < command.length) {
+				i += 1;
+				continue;
+			}
+			if (ch === "$" || ch === "`") return false;
+			if (ch === '"') quote = null;
+			continue;
+		}
+		if (ch === "\\" && i + 1 < command.length) {
+			i += 1;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			continue;
+		}
+		if (ch === "<" || ch === ">" || ch === "$" || ch === "`") return false;
+	}
+	if (quote !== null) return false;
+	const parsed = parseShellCommand(command);
+	if (parsed.hasOpaqueConstruct || parsed.hasRedirection || parsed.hasUnsafeEnv) return false;
+	if (parsed.units.length !== 1) return false;
+	const unit = parsed.units[0];
+	if (unit.envAssignments.length > 0 || unit.tokens.length === 0) return false;
+	const bin = unit.tokens[0];
+	if (bin !== "ctfrun" && bin !== "ctfdbg") return false;
+	// Match ctfrun_parse_opts: reject any leading network flag (including quoted/escaped forms
+	// already unquoted by parseShellCommand) before the wrapped target command starts.
+	for (let i = 1; i < unit.tokens.length; i += 1) {
+		const tok = unit.tokens[i];
+		if (tok === "-n" || tok === "--net" || tok.startsWith("--net=")) return false;
+		if (tok === "--no-net" || tok === "-h" || tok === "--help") continue;
+		break;
+	}
+	return true;
+}
 
 let cachedSensitivePaths: SensitivePathsConfig | undefined;
 let cachedBwrapPath: string | null | undefined;
@@ -249,13 +297,24 @@ export function buildSanitizedEnv(
 	return out;
 }
 
-function appendProtectedWorkspacePaths(args: string[], gitRoot: string | undefined, realCwd: string): void {
+function appendProtectedWorkspacePaths(
+	args: string[],
+	gitRoot: string | undefined,
+	realCwd: string,
+	home: string,
+	sensitive: SensitivePathsConfig,
+): void {
 	const protectedPaths: string[] = [join(realCwd, ".pi")];
 	const directGitDir = join(realCwd, ".git");
 	if (existsSync(directGitDir)) {
 		try {
-			if (statSync(directGitDir).isDirectory()) {
+			const st = statSync(directGitDir);
+			if (st.isDirectory()) {
 				protectedPaths.push(join(directGitDir, "hooks"), join(directGitDir, "config"));
+			} else if (st.isFile()) {
+				// Git worktree `.git` pointer file must stay read-only so sandboxed commands
+				// cannot redirect `gitdir:` to an attacker-controlled config/hooks directory.
+				protectedPaths.push(directGitDir);
 			}
 		} catch {
 			// ignore
@@ -263,6 +322,21 @@ function appendProtectedWorkspacePaths(args: string[], gitRoot: string | undefin
 	}
 	if (gitRoot) {
 		protectedPaths.push(join(gitRoot, "hooks"), join(gitRoot, "config"));
+	}
+	for (const pattern of sensitive.writeProtectedPaths) {
+		const trimmed = pattern.trim();
+		const isDirGlob = trimmed.endsWith("/*");
+		const rawPath = isDirGlob ? trimmed.slice(0, -2) : trimmed;
+		const expanded = rawPath === "~" ? home : rawPath.startsWith("~/") ? join(home, rawPath.slice(2)) : rawPath;
+		if (!existsSync(expanded)) continue;
+		const resolvedTarget = safeRealpath(expanded);
+		// Only add extra --ro-bind carve-outs when the target overlaps the writable cwd/gitRoot
+		// (outside cwd, `/` is already mounted read-only via `--ro-bind / /`).
+		const overlaps = (base: string | undefined): boolean =>
+			Boolean(base && (resolvedTarget === base || resolvedTarget.startsWith(`${base}/`)));
+		if (overlaps(realCwd) || overlaps(gitRoot)) {
+			protectedPaths.push(resolvedTarget);
+		}
 	}
 	const seen = new Set<string>();
 	for (const target of protectedPaths) {
@@ -328,22 +402,26 @@ export function buildBwrapArgs(
 		if (extGitDir && extGitDir !== "/" && extGitDir !== home && !extGitDir.startsWith(`${realCwd}/`)) {
 			args.push("--bind", extGitDir, extGitDir);
 		}
-		// Codex-style carve-outs: keep .git/hooks, .git/config, and .pi read-only inside writable workspace.
-		appendProtectedWorkspacePaths(args, extGitDir, realCwd);
+		// Codex-style carve-outs: keep .git/hooks, .git/config, worktree .git pointer,
+		// .pi, and write-protected agent paths read-only inside writable workspace.
+		appendProtectedWorkspacePaths(args, extGitDir, realCwd, home, sensitive);
 	}
 
 	// Mask sensitive host directories & files LAST so they stay hidden even inside/under home.
+	const maskedDirPrefixes: string[] = [];
 	for (const rel of sensitive.secretDirs) {
 		const full = join(home, rel);
 		try {
 			if (existsSync(full) && statSync(full).isDirectory()) {
 				args.push("--tmpfs", full);
+				maskedDirPrefixes.push(`${rel.replace(/\/+$/, "")}/`);
 			}
 		} catch {
 			// skip inaccessible paths
 		}
 	}
 	for (const rel of sensitive.secretFiles) {
+		if (maskedDirPrefixes.some((prefix) => rel.startsWith(prefix))) continue;
 		const full = join(home, rel);
 		try {
 			if (existsSync(full) && statSync(full).isFile()) {

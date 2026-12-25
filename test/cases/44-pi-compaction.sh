@@ -121,6 +121,8 @@ with tempfile.TemporaryDirectory() as tmp:
     sync("--apply", "--model", astra, "--window", "128000", "--reset", ok=False)
     sync("--apply", "--model", "local/team/model", "--window", "0", "--reset", ok=False)
     assert load() == saved
+    sync("--apply", "--model", "local/team/model", "--reset")
+    assert "local/team/model" not in load()["compaction"]["modelOverrides"]
 
 seed = json.loads((root / "pi/settings.json").read_text())
 for model, reserve in [("magpie/codex/gpt-6.2-sol", 225000), ("magpie/codex/gpt-6.3-astra", 392400)]:

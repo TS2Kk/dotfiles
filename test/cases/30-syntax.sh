@@ -15,9 +15,17 @@ require_command git
 files=$(git -C "$ROOT" ls-files '*.sh') || fail '取得 git 跟踪的 shell 文件'
 while IFS= read -r file; do
   case "$file" in ''|archive/*) continue ;; esac
+  [[ -f "$ROOT/$file" ]] || continue
   bash -n "$ROOT/$file" || fail 'bash 语法' "$file"
   pass "bash 语法：$file"
 done <<< "$files"
+for file in "$ROOT"/migrations/*.sh; do
+  [[ -f "$file" ]] || continue
+  rel="${file#"$ROOT/"}"
+  grep -qxF -- "$rel" <<< "$files" && continue
+  bash -n "$file" || fail 'bash 语法' "$rel"
+  pass "bash 语法：$rel"
+done
 # tool/ 和 local/bin 下的脚本没有 .sh 后缀，git ls-files '*.sh' 扫不到
 for file in "$ROOT"/tool/mycfg-* "$ROOT"/local/bin/*; do
   [[ -f "$file" ]] || continue
@@ -52,10 +60,16 @@ if command -v zsh >/dev/null 2>&1; then
 else
   skip 'zsh 语法' '缺少命令：zsh'
 fi
-for file in "$ROOT/xdg-desktop-portal/hyprland-portals.conf" "$ROOT"/systemd/user/*.service; do
+for file in "$ROOT/xdg-desktop-portal/hyprland-portals.conf" "$ROOT/micmute-led/micmute-led-sync.service"; do
   [[ -f "$file" && -s "$file" ]] || fail '配置存在且非空' "$file"
   pass "配置存在且非空：${file#"$ROOT/"}"
 done
+if [[ -d "$ROOT/systemd/user" ]]; then
+  while IFS= read -r -d '' file; do
+    [[ -f "$file" && -s "$file" ]] || fail '配置存在且非空' "$file"
+    pass "配置存在且非空：${file#"$ROOT/"}"
+  done < <(find "$ROOT/systemd/user" -type f -name '*.service' -print0)
+fi
 if command -v python3 >/dev/null 2>&1; then
   python3 -c '
 import json, sys
@@ -72,7 +86,7 @@ else
   skip 'yay 配置 JSON 语法与极简约束' '缺少命令：python3'
 fi
 if command -v python3 >/dev/null 2>&1; then
-  for pi_dir in "$ROOT/pi" "$ROOT/pi-telegram"; do
+  for pi_dir in "$ROOT/pi"; do
     [[ -d "$pi_dir" ]] || continue
     while IFS= read -r -d '' file; do
       python3 -c '
@@ -108,19 +122,8 @@ if subagents is not None and worktrees is not None:
     assert subagents < worktrees, "@gotgenes/pi-subagents must load before @gotgenes/pi-subagents-worktrees"
 ' "$ROOT/pi/settings.json" || fail 'Pi 包配置与加载顺序约束' 'pi/settings.json'
   pass 'Pi 包配置与加载顺序约束'
-  python3 -c '
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as f:
-    data = json.load(f)
-packages = data.get("packages", [])
-assert not any(
-    isinstance(pkg, str) and "pi-permission-classifier" in pkg for pkg in packages
-), "pi-permission-classifier has been replaced by built-in codex-guardian in pi-telegram"
-' "$ROOT/pi-telegram/settings.json" || fail 'Pi Telegram 包配置约束' 'pi-telegram/settings.json'
-  pass 'Pi Telegram 包配置约束'
   for cfg in \
     "$ROOT/pi/extensions/pi-permission-system/config.json" \
-    "$ROOT/pi-telegram/extensions/pi-permission-system/config.json" \
     "$ROOT/pi/templates/ctf-permission-config.json"; do
     python3 -c '
 import json, sys

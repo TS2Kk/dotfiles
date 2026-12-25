@@ -1,7 +1,7 @@
 [Unit]
 Description=Sync micmute LED with PipeWire mute state
-Wants=pipewire-pulse.socket
-After=pipewire.service pipewire-pulse.socket
+Wants=pipewire-pulse.socket wireplumber.service
+After=pipewire.service pipewire-pulse.socket wireplumber.service
 PartOf=pipewire.service
 # Prevent crash loops: max 3 restarts in 60s
 StartLimitIntervalSec=60

@@ -159,6 +159,16 @@ grep -q '^extra .*userdir/' "$tmp/dir-sync.log" || fail 'check-sync 输出 extra
 grep -q '实机额外 1' "$tmp/dir-sync.log" || fail 'check-sync 汇总统计实机额外文件'
 pass 'check-sync 正确区分普通目录 extra 文件'
 
+# 危险的 mirror 目标路径（如 ~/.config/ 或 ~/）必须被拒绝
+printf 'mirrordir/\t~/.config/\tuser\tfixture\tmirror\n' > "$repo/MANIFEST.tsv"
+status=0
+run --apply >/dev/null 2>&1 || status=$?
+assert_eq 1 "$status" 'install.sh 拒绝危险的 mirror 目标 ~/.config/'
+printf 'mirrordir/\t~/\tuser\tfixture\tmirror\n' > "$repo/MANIFEST.tsv"
+status=0
+run --apply >/dev/null 2>&1 || status=$?
+assert_eq 1 "$status" 'install.sh 拒绝危险的 mirror 目标 ~/'
+
 # UI 更新只在临时 HOME 的伪终端中测试，不调用真实 Pi。
 require_command script
 mkdir -p "$repo/pi/extensions" "$HOME/.pi/agent/extensions"

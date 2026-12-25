@@ -1,7 +1,7 @@
 return {
   -- LSP installer
   {
-    "williamboman/mason.nvim",
+    "mason-org/mason.nvim",
     opts = {
       ui = {
         border = "rounded",
@@ -16,8 +16,8 @@ return {
 
   -- Bridge mason <-> lspconfig
   {
-    "williamboman/mason-lspconfig.nvim",
-    dependencies = { "williamboman/mason.nvim" },
+    "mason-org/mason-lspconfig.nvim",
+    dependencies = { "mason-org/mason.nvim" },
     opts = {
       ensure_installed = {
         -- clangd 故意不装：mason 的 release 二进制 RUNPATH 末尾有空项会搜 cwd，
@@ -35,8 +35,8 @@ return {
   {
     "neovim/nvim-lspconfig",
     dependencies = {
-      "williamboman/mason.nvim",
-      "williamboman/mason-lspconfig.nvim",
+      "mason-org/mason.nvim",
+      "mason-org/mason-lspconfig.nvim",
     },
     config = function()
       -- Global LSP keymaps on attach
@@ -64,7 +64,7 @@ return {
           bmap("n", "]g", function()
             vim.diagnostic.jump({ count = 1, on_jump = open_diag_float })
           end, "Next diagnostic")
-          bmap("n", "<space>a", vim.diagnostic.setloclist, "Diagnostics to loclist")
+          bmap("n", "<leader>aq", vim.diagnostic.setloclist, "Diagnostics to loclist")
         end,
       })
 
@@ -126,11 +126,6 @@ return {
           },
         },
       })
-
-      vim.lsp.config("ts_ls", {})
-      vim.lsp.config("html", {})
-      vim.lsp.config("cssls", {})
-      vim.lsp.config("bashls", {})
 
       -- clangd 不在 mason 里，mason-lspconfig 的 automatic_enable 只对已安装的
       -- mason 包调 vim.lsp.enable，所以这里必须自己 enable（filetypes/root_markers

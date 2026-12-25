@@ -45,9 +45,8 @@ noctalia/config.toml	~/.config/noctalia/config.toml	user	noctalia v5 声明式�
 noctalia/palettes/	~/.config/noctalia/palettes/	user	noctalia 自定义配色方案
 noctalia/settings.toml	~/.local/state/noctalia/settings.toml	user	noctalia 运行时状态（GUI 改写、壁纸轮换，会漂）；新装种子仅锁屏/熄屏，不自动挂起	state
 noctalia/plugins/mycfg-desktop/	~/.local/share/noctalia/plugins/mycfg-desktop/	user	dotfiles 桌面管理顶栏入口和浮动面板	mirror
-tmux/.tmux.conf	~/.config/tmux/.tmux.conf	user	oh-my-tmux 上游主文件，别直接改
-tmux/.tmux.conf.local	~/.config/tmux/.tmux.conf.local	user	本地自定义（前缀 Ctrl+x 兼容 Ctrl+b，开启 extended-keys 与无前缀高频快捷键）
-tmux/tmux.sh	~/.config/tmux/tmux.sh	user	旧的开机自启脚本（当前未启用）
+tmux/.tmux.conf	~/.config/tmux/.tmux.conf	user	oh-my-tmux 上游主文件（含前置前缀 Ctrl+x 定制，升级上游时需保留）
+tmux/.tmux.conf.local	~/.config/tmux/.tmux.conf.local	user	本地自定义（前缀 Ctrl+x，开启 extended-keys 与无前缀高频快捷键）
 nvim/	~/.config/nvim/	user	lazy.nvim + 原生 LSP
 pi/launcher	~/.local/bin/pi	user	Pi 终端启动器，持久化 Jiti 缓存并关闭启动更新检查
 pi/AGENTS.md	~/.pi/agent/AGENTS.md	user	Pi Agent 全局工作纪律、工具协作与安全红线
@@ -98,12 +97,6 @@ pi/prompts/handoff.md	~/.pi/agent/prompts/handoff.md	user	Pi Agent /handoff 斜�
 pi/prompts/review.md	~/.pi/agent/prompts/review.md	user	Pi Agent /review 斜杠模板（一键委派 reviewer 子代理做对抗审查）
 pi/mcp-adapter.json	~/.pi/agent/mcp-adapter.json	user	Pi Agent 按需轻量 MCP 适配器配置（默认懒加载与 10 分钟空闲回收）	state
 rpiv-todo/config.json	~/.config/rpiv-todo/config.json	user	Pi rpiv-todo 配置：关闭输入框上方大卡片与默认快捷键，由 nvim-sidebar / 底栏 / Ctrl+Shift+T 浮窗承接
-pi-telegram/AGENTS.md	~/.pi/telegram/AGENTS.md	user	Pi Telegram 独立远程入口工作纪律
-pi-telegram/settings.json	~/.pi/telegram/settings.json	user	Pi Telegram 独立远程入口配置种子（与全局 Pi 隔离）	state
-pi-telegram/extensions/pi-permission-system/config.json	~/.pi/telegram/extensions/pi-permission-system/config.json	user	Pi Telegram 远程入口保守权限策略与敏感路径黑名单
-pi/codex-guardian.managed	~/.pi/telegram/extensions/.codex-guardian-managed	user	Pi Telegram Guardian 托管策略标记
-pi-telegram/codex-guardian.policy.json	~/.pi/telegram/codex-guardian.policy.json	user	Pi Telegram 远程入口 Codex Guardian 托管保守基线策略（随 install.sh 自动更新）
-pi-telegram/codex-guardian.json	~/.pi/telegram/codex-guardian.json	user	Pi Telegram 远程入口 Codex Guardian 用户运行态偏好覆盖（/guardian 运行时会改写）	state
 shared/skills/dotfiles-sync/	~/.pi/agent/skills/dotfiles-sync/	user	Pi Agent dotfiles 同步与校验规范技能	mirror
 shared/skills/ctf-sandbox/	~/.pi/agent/skills/ctf-sandbox/	user	Pi Agent CTF/安全研究 ctfrun/ctfdbg 沙箱工作流技能	mirror
 shared/skills/pwn-exploit/	~/.pi/agent/skills/pwn-exploit/	user	Pi Agent Linux 二进制漏洞利用（Pwn）原语阶梯与调试方法论技能	mirror
@@ -122,12 +115,8 @@ local/bin/hmcl-bin	~/.local/bin/hmcl-bin	user	HMCL 的 java/xwayland 包装
 local/bin/mailsend	~/.local/bin/mailsend	user	命令行发信：复用 Thunderbird 凭据（password / Gmail XOAUTH2），不落明文密码
 local/bin/mycfg-desktop	~/.local/bin/mycfg-desktop	user	桌面管理命令入口（Hyprland 显示档位、Portal 只读检查、默认应用与维护）
 local/lib/mycfg-desktop/	~/.local/lib/mycfg-desktop/	user	Hyprland 显示档位、Portal 检查、默认应用与维护检查实现	mirror
-local/bin/pi-telegram-daemon	~/.local/bin/pi-telegram-daemon	user	Pi Telegram 无头守护启动器（共享 auth/models/memory 软链与 RPC 保活）
 micmute-led/micmute-led-sync.sh	~/.local/bin/micmute-led-sync.sh	user	麦克风静音 LED 同步脚本
 micmute-led/micmute-led-sync.service	~/.config/systemd/user/micmute-led-sync.service	user	对应 user 服务
-systemd/user/pi-telegram.service	~/.config/systemd/user/pi-telegram.service	user	Pi Telegram 远程入口 user 服务（替代已归档的 hermes-gateway.service）
-systemd/user/pi-telegram.service.d/proxy.conf	~/.config/systemd/user/pi-telegram.service.d/proxy.conf	user	Pi Telegram 代理转发（127.0.0.1:7897 + NODE_USE_ENV_PROXY=1）
-systemd/user/pi-telegram.service.d/override.conf	~/.config/systemd/user/pi-telegram.service.d/override.conf	user	Pi Telegram OOMPolicy=continue
 micmute-led/90-micmute-led.rules	/etc/udev/rules.d/90-micmute-led.rules	root	LED 文件权限
 system-files/etc/greetd/config.toml	/etc/greetd/config.toml	root	登录器（greetd + noctalia-greeter）
 system-files/etc/environment	/etc/environment	root	输入法环境变量

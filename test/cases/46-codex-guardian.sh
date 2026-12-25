@@ -42,11 +42,18 @@ const { getGuardianService } = await loadMod("pi/extensions/codex-guardian/servi
 const { classifySandboxFailure, shouldPreflightAllowNet } = await loadMod(
 	"pi/extensions/shared/sandbox-policy.ts",
 );
-const { buildBwrapArgs, buildInteractiveStartArgv, buildSanitizedEnv, collectWorkspaceEnvFiles, loadSensitivePaths } = await loadMod(
+const {
+	buildBwrapArgs,
+	buildInteractiveStartArgv,
+	buildSanitizedEnv,
+	collectWorkspaceEnvFiles,
+	isStandaloneOfflineCtfrunCommand,
+	loadSensitivePaths,
+} = await loadMod(
 	"pi/extensions/shared/bwrap.ts",
 );
 
-// 1) Load real repo configs (local + telegram two-layer policy + state) and verify normalization
+// 1) Load real repo config (local two-layer policy + state) and verify normalization
 const localCfg = loadGuardianConfig({ agentDir: join(root, "pi") });
 assert.equal(localCfg.policy.kind, "managed");
 assert.equal(localCfg.reviewer, "auto");
@@ -74,11 +81,9 @@ const pushEval = evaluateExecPolicy("git push origin main", localCfg.rules, "san
 assert.equal(pushEval?.decision, "prompt", "git push still requires Guardian review");
 assert.ok(pushEval?.reason.includes("standalone single-command") && pushEval?.reason.includes("unsandboxed"), "git push prompt rule reason carries scoped unsandboxed hint");
 
-const tgCfg = loadGuardianConfig({ agentDir: join(root, "pi-telegram") });
+const tgCfg = loadGuardianConfig({ agentDir: join(root, "archive/pi-telegram/pi-telegram") });
 assert.equal(tgCfg.policy.kind, "managed");
-assert.equal(tgCfg.reviewer, "auto");
 assert.equal(tgCfg.profile, "telegram");
-assert.equal(tgCfg.thinkingLevel, "low");
 assert.equal(tgCfg.maxAutoApproveRisk, "low");
 
 // 1b) Thinking level capability clamping & Anthropic tool_choice safety
@@ -112,6 +117,11 @@ assert.ok(tgCfg.rules.length >= 8, "telegram policy rules loaded");
 assert.equal(evaluateExecPolicy("git fetch origin", localCfg.rules, "sandbox")?.decision, "allow-net");
 assert.equal(evaluateExecPolicy("git -C /tmp/repo fetch origin", localCfg.rules, "sandbox")?.decision, "allow-net");
 assert.equal(evaluateExecPolicy("npm view react version", localCfg.rules, "sandbox")?.decision, "allow-net");
+assert.equal(evaluateExecPolicy("npm audit", localCfg.rules, "sandbox")?.decision, "allow-net");
+assert.equal(evaluateExecPolicy("npm audit fix", localCfg.rules, "sandbox")?.decision, "prompt", "npm audit fix must require review");
+assert.equal(evaluateExecPolicy("npm audit --force", localCfg.rules, "sandbox")?.decision, "prompt", "npm audit --force must require review");
+assert.equal(evaluateExecPolicy("pnpm audit", localCfg.rules, "sandbox")?.decision, "allow-net");
+assert.equal(evaluateExecPolicy("pnpm audit --fix", localCfg.rules, "sandbox")?.decision, "prompt", "pnpm audit --fix must require review");
 // git fetch/pull/ls-remote helper-execution flags MUST be denied, not statically allowed
 assert.equal(evaluateExecPolicy("git fetch --upload-pack=sh origin", localCfg.rules, "sandbox")?.decision, "deny");
 assert.equal(evaluateExecPolicy("git fetch --upload-pack sh origin", localCfg.rules, "sandbox")?.decision, "deny");
@@ -983,7 +993,6 @@ try {
 		.map((line) => line.split("\t")).filter(([src]) => src === markerSource).map(([, dst]) => dst);
 	assert.deepEqual(manifestTargets, [
 		"~/.pi/agent/extensions/.codex-guardian-managed",
-		"~/.pi/telegram/extensions/.codex-guardian-managed",
 	]);
 	mkdirSync(join(wireAgentDir, "extensions"));
 	writeFileSync(join(wireAgentDir, "extensions", ".codex-guardian-managed"), readFileSync(join(root, markerSource)));
@@ -1064,11 +1073,38 @@ try {
 	assert.equal(assessExternalWriteTarget("~/.pi/agent/auth.json", fakeCwd, opts).hardDenied, true);
 	assert.equal(assessExternalWriteTarget("~/.pi/agent/extensions/evil.ts", fakeCwd, opts).hardDenied, true);
 	assert.equal(assessExternalWriteTarget("~/.pi/agent/AGENTS.md", fakeCwd, opts).hardDenied, true);
+	assert.equal(assessExternalWriteTarget("~/.pi/agent/mcp-adapter.json", fakeCwd, opts).hardDenied, true);
+	assert.equal(assessExternalWriteTarget("~/.pi/agent/models.json", fakeCwd, opts).hardDenied, true);
+	assert.equal(assessExternalWriteTarget("~/.pi/agent/context-sync.py", fakeCwd, opts).hardDenied, true);
+	assert.equal(assessExternalWriteTarget("~/.pi/agent/dual-memory.json", fakeCwd, opts).hardDenied, true);
+	assert.equal(assessExternalWriteTarget("~/.pi/agent/prompts/pwn.md", fakeCwd, opts).hardDenied, true);
+
+	// Git worktree `.git` pointer file must be protected by external-write gate
+	const wtDir = join(fakeHome, "wt");
+	mkdirSync(wtDir, { recursive: true });
+	writeFileSync(join(wtDir, ".git"), "gitdir: ../work/.git/worktrees/wt\n");
+	assert.equal(assessExternalWriteTarget(".git", wtDir, opts).needsReview, true, "worktree .git pointer file requires review");
 } finally {
 	rmSync(extWriteTmp, { recursive: true, force: true });
 }
 
-// 9) Shared bwrap helper, recursive .env masking, interactive_shell sandboxing, and sensitive-path consistency
+// 9) Shared bwrap helper, offline ctfrun parser hardening, worktree .git protection, and sensitive-path consistency
+assert.equal(isStandaloneOfflineCtfrunCommand("ctfrun ./chall"), true);
+assert.equal(isStandaloneOfflineCtfrunCommand("ctfdbg -q -p 9"), true);
+assert.equal(isStandaloneOfflineCtfrunCommand("ctfdbg demo -ex 'x/10gx $rsp'"), true, "single-quoted GDB register allowed");
+assert.equal(isStandaloneOfflineCtfrunCommand("ctfrun ./chall -n"), true, "flag after target belongs to sample");
+assert.equal(isStandaloneOfflineCtfrunCommand("ctfrun --help\nid"), false, "newline injection blocked");
+assert.equal(isStandaloneOfflineCtfrunCommand("ctfrun ./a\ncat ~/.ssh/id_rsa"), false, "multi-line injection blocked");
+assert.equal(isStandaloneOfflineCtfrunCommand("ctfrun '-n' ./chall"), false, "single-quoted -n blocked");
+assert.equal(isStandaloneOfflineCtfrunCommand('ctfrun "--net" ./chall'), false, "double-quoted --net blocked");
+assert.equal(isStandaloneOfflineCtfrunCommand("ctfrun \\-n ./chall"), false, "escaped -n blocked");
+assert.equal(isStandaloneOfflineCtfrunCommand("ctfrun ./a < ~/.ssh/id_rsa"), false, "host-side stdin redirection blocked");
+assert.equal(isStandaloneOfflineCtfrunCommand("ctfrun $NET_FLAG ./chall"), false, "shell variable expansion blocked");
+assert.equal(isStandaloneOfflineCtfrunCommand('ctfrun "$NET_FLAG" ./chall'), false, "double-quoted variable expansion blocked");
+assert.equal(isStandaloneOfflineCtfrunCommand("ctfrun ./a; id"), false, "command chaining blocked");
+assert.equal(isStandaloneOfflineCtfrunCommand("ctfrun $(id)"), false, "command substitution blocked");
+assert.equal(isStandaloneOfflineCtfrunCommand("FOO=1 ctfrun ./a"), false, "inline env assignment blocked");
+
 const envTmp = mkdtempSync(join(tmpdir(), "codex-bwrap-env-"));
 try {
 	mkdirSync(join(envTmp, "apps", "api"), { recursive: true });
@@ -1077,6 +1113,20 @@ try {
 	writeFileSync(join(envTmp, "apps", "api", ".env.local"), "SECRET=2\n");
 	writeFileSync(join(envTmp, "apps", "api", ".env.example"), "PUBLIC=1\n");
 	writeFileSync(join(envTmp, ".git", ".env"), "IGNORED=1\n");
+
+	const wtTmp = join(envTmp, "wt-sub");
+	mkdirSync(wtTmp, { recursive: true });
+	writeFileSync(join(wtTmp, ".git"), `gitdir: ${join(envTmp, ".git")}\n`);
+	const wtArgs = buildBwrapArgs(wtTmp, false);
+	const wtDotGit = join(wtTmp, ".git");
+	let foundRoDotGit = false;
+	for (let i = 0; i + 2 < wtArgs.length; i += 1) {
+		if (wtArgs[i] === "--ro-bind" && wtArgs[i + 1] === wtDotGit && wtArgs[i + 2] === wtDotGit) {
+			foundRoDotGit = true;
+			break;
+		}
+	}
+	assert.equal(foundRoDotGit, true, "worktree .git pointer file is --ro-bind protected in bwrap");
 
 	const foundEnv = collectWorkspaceEnvFiles(envTmp);
 	assert.ok(foundEnv.includes(join(envTmp, ".env")), "root .env masked");
@@ -1117,7 +1167,6 @@ assert.ok(sensitive.secretFiles.includes(".pi/agent/codex-guardian.policy.json")
 
 for (const relCfg of [
 	"pi/extensions/pi-permission-system/config.json",
-	"pi-telegram/extensions/pi-permission-system/config.json",
 	"pi/templates/ctf-permission-config.json",
 ]) {
 	const cfg = JSON.parse(readFileSync(join(root, relCfg), "utf8"));
@@ -1192,12 +1241,9 @@ assert.equal(
 );
 const ctfPerm = JSON.parse(readFileSync(join(root, "pi/templates/ctf-permission-config.json"), "utf8"));
 assert.equal(ctfPerm.permission.interactive_shell, "ask", "CTF template asks on interactive_shell");
-
-const tgPerm = JSON.parse(readFileSync(join(root, "pi-telegram/extensions/pi-permission-system/config.json"), "utf8"));
-assert.equal(tgPerm.permission.bash["rg *--pre*"], "deny", "telegram permission-system blocks rg --pre");
-assert.equal(tgPerm.permission.bash["git log *--output*"], "deny", "telegram permission-system blocks git log --output");
-assert.equal(tgPerm.permission.bash["git diff *--output*"], "deny", "telegram permission-system blocks git diff --output");
-assert.equal(tgPerm.permission.bash["git show *--output*"], "deny", "telegram permission-system blocks git show --output");
+assert.equal(ctfPerm.permission.bash["ldd *"], undefined, "CTF template does not allow bare ldd");
+assert.equal(ctfPerm.permission.bash["git push --force*"], "deny", "CTF template denies force push");
+assert.equal(ctfPerm.permission.bash["git reset --hard*"], "deny", "CTF template denies hard reset");
 
 const repoSettings = JSON.parse(readFileSync(join(root, "pi/settings.json"), "utf8"));
 const enabledModels = new Set(repoSettings.enabledModels ?? []);
@@ -1228,6 +1274,7 @@ for (const relAgent of ["pi/agents/Explore.md", "pi/agents/reviewer.md"]) {
 	assert.ok(/^\s+"find \*-exec\*":\s*deny$/m.test(raw), `${relAgent} blocks find -exec`);
 	assert.ok(/^\s+"find \*-delete\*":\s*deny$/m.test(raw), `${relAgent} blocks find -delete`);
 	assert.ok(!/"fd \*":\s*allow/m.test(raw), `${relAgent} does not allow fd (bundled -x/-X bypass)`);
+	assert.ok(!/"ldd \*":\s*allow/m.test(raw), `${relAgent} does not allow bare ldd (PT_INTERP execution risk)`);
 	assert.ok(!/"git branch -a\*":\s*allow/m.test(raw), `${relAgent} does not allow wildcard git branch -a*`);
 }
 

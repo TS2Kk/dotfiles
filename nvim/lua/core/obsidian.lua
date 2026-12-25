@@ -88,15 +88,19 @@ function M.resolve(file, src)
   end
 end
 
-local function clipboard(...)
-  local result = vim.system({ "wl-paste", "--no-newline", ... }):wait(2500)
+local function clipboard_with_timeout(timeout_ms, ...)
+  local result = vim.system({ "wl-paste", "--no-newline", ... }):wait(timeout_ms)
   assert(result.code == 0 and result.stdout, "Cannot read Wayland clipboard")
   return result.stdout
 end
 
+local function clipboard(...)
+  return clipboard_with_timeout(2500, ...)
+end
+
 local function clipboard_types()
   local types = {}
-  for mime in clipboard("--list-types"):gmatch("[^\r\n]+") do types[mime] = true end
+  for mime in clipboard_with_timeout(250, "--list-types"):gmatch("[^\r\n]+") do types[mime] = true end
   return types
 end
 

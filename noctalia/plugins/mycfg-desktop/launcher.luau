@@ -3,7 +3,7 @@ local tooltip = "Desktop · Display profile: "
 barWidget.setImage(logo, false, 16, 16)
 barWidget.setText("")
 barWidget.setTooltip(tooltip .. "unknown")
-noctalia.setUpdateInterval(2000)
+noctalia.setUpdateInterval(15000)
 
 local profiles = {
     mobile = "Built-in eDP-1",

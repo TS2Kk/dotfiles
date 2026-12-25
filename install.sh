@@ -164,7 +164,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   extra="$MANIFEST_EXTRA"
   if [[ "$PI_ONLY" -eq 1 ]]; then
     case "$src" in
-      pi/*|tools/pi-compaction.py) ;;
+      pi/*|shared/skills/*|rpiv-todo/config.json|tools/pi-compaction.py) ;;
       *) continue ;;
     esac
   fi
@@ -177,11 +177,20 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     exit 1
   fi
   dst_exp="$(manifest_expand_dst "$dst")"
+  if [[ "$extra" == mirror ]]; then
+    dst_norm="${dst_exp%/}"
+    case "$dst_norm" in
+      ""|"/"|"$HOME"|"$HOME/.config"|"$HOME/.local"|"$HOME/.local/share"|"$HOME/.local/state"|"$HOME/.pi"|"$HOME/.pi/agent")
+        printf '拒绝危险的 mirror 目标路径：%s -> %s\n' "$src" "$dst_exp" >&2
+        exit 1
+        ;;
+    esac
+  fi
   # 状态快照只初始化缺失文件；明确恢复时才覆盖已有 GUI / 输入法选择。
   if [[ "${extra:-}" == state && "$RESTORE_STATE" -eq 0 && ( -e "$dst_exp" || -L "$dst_exp" ) ]]; then
     echo "保留  $src  ->  $dst_exp（已有运行状态）"
     case "$src" in
-      pi/agents/*.md|pi/settings.json|pi-telegram/settings.json)
+      pi/agents/*.md|pi/settings.json)
         if [[ -f "$dst_exp" ]] && ! cmp -s -- "$REPO/$src" "$dst_exp"; then
           state_policy_drifts+=("$src -> $dst_exp")
         fi

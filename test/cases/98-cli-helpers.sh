@@ -58,19 +58,82 @@ with tempfile.TemporaryDirectory(prefix="ctfrun-test-") as td:
         proc.terminate()
         proc.wait(timeout=5)
 
-    # exec_helper bare executable resolution
+    # exec_helper bare executable resolution & directory / dbg mode handling
     old_cwd = os.getcwd()
     try:
         os.chdir(td)
         sample = td_path / "demo"
         sample.write_text("#!/bin/sh\nexit 0\n")
         sample.chmod(0o755)
-        assert helper.resolve_bare_target(["demo", "arg1"]) == ["./demo", "arg1"]
-        assert helper.resolve_bare_target(["./demo"]) == ["./demo"]
+        assert helper.resolve_bare_target(["demo", "arg1"], mode="run") == ["./demo", "arg1"]
+        assert helper.resolve_bare_target(["./demo"], mode="run") == ["./demo"]
+        non_exec = td_path / "ro_elf"
+        non_exec.write_bytes(b"\x7fELF")
+        non_exec.chmod(0o644)
+        assert helper.resolve_bare_target(["ro_elf"], mode="dbg") == ["./ro_elf"]
+        subdir = td_path / "bash"
+        subdir.mkdir()
+        assert helper.resolve_bare_target(["bash", "-c", "true"], mode="run") == ["bash", "-c", "true"]
     finally:
         os.chdir(old_cwd)
+
+# Pipelined bytes after CONNECT must be forwarded upstream, not echoed back to the client
+import threading
+upstream_received = []
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as up_srv:
+    up_srv.bind(("127.0.0.1", 0))
+    up_port = up_srv.getsockname()[1]
+    up_srv.listen(1)
+    def run_up():
+        conn, _ = up_srv.accept()
+        with conn:
+            conn.settimeout(3)
+            hdr = b""
+            while b"\r\n\r\n" not in hdr:
+                hdr += conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\nUPSTREAM_EXTRA")
+            data = conn.recv(4096)
+            upstream_received.append(data)
+            conn.sendall(b"UP_ACK")
+    t = threading.Thread(target=run_up, daemon=True)
+    t.start()
+    c1, c2 = socket.socketpair()
+    t2 = threading.Thread(target=proxy.handle, args=(c2, "127.0.0.1", up_port), daemon=True)
+    t2.start()
+    with c1:
+        c1.settimeout(3)
+        c1.sendall(b"CONNECT libc.rip:443 HTTP/1.1\r\nHost: libc.rip:443\r\n\r\nCLIENT_PIPELINE")
+        reply = b""
+        while b"UP_ACK" not in reply:
+            chunk = c1.recv(4096)
+            if not chunk:
+                break
+            reply += chunk
+    t.join(timeout=3)
+    t2.join(timeout=3)
+assert b"CLIENT_PIPELINE" not in reply, f"client pipelined bytes echoed back: {reply!r}"
+assert b"UPSTREAM_EXTRA" in reply and b"UP_ACK" in reply, f"missing upstream bytes: {reply!r}"
+assert upstream_received == [b"CLIENT_PIPELINE"], f"upstream did not receive pipelined bytes: {upstream_received!r}"
 PY
-pass 'ctfrun 共享库（proxy 白名单 403、上游解析、exec_helper）通过'
+pass 'ctfrun 共享库（proxy 白名单 403、管线字节转发、上游解析、exec_helper）通过'
+
+# 1b) ctfrun common.sh: outside-$HOME adds --private, runuser isolation blacklists XDG_RUNTIME_DIR
+bash -euo pipefail -c '
+  source "$1/local/lib/ctfrun/common.sh"
+  tmp_out=$(mktemp -d)
+  trap "rm -rf -- \"$tmp_out\"" EXIT
+  cd "$tmp_out"
+  CTFRUN_NET_ISOLATE=1
+  ctfrun_init_sandbox
+  ctfrun_isolate_runuser
+  printf "%s\n" "${CTFRUN_JAIL_OPTS[@]}" > "$tmp_out/opts"
+  grep -qx -- "--private" "$tmp_out/opts"
+  ! grep -qx -- "--private-tmp" "$tmp_out/opts"
+  if [[ -e "${XDG_RUNTIME_DIR:-/run/user/$UID}" ]]; then
+    grep -qx -- "--blacklist=${XDG_RUNTIME_DIR:-/run/user/$UID}" "$tmp_out/opts"
+  fi
+' _ "$ROOT" || fail 'ctfrun 沙箱外部目录 --private 与 /run/user 隔离校验'
+pass 'ctfrun 沙箱外部目录 --private 与 /run/user 隔离通过'
 
 # 2) mailsend --print-example-config, --dry-run (no decryption), --body - (stdin)
 python3 -B - "$ROOT" <<'PY' || fail 'mailsend 离线配置、--dry-run 与 --body - 测试'
@@ -105,10 +168,11 @@ with tempfile.TemporaryDirectory(prefix="mailsend-test-") as td:
     env["HOME"] = td  # ensure no Thunderbird profile or decryptor exists
 
     r1 = subprocess.run(
-        [mailsend, "--to", "bob@example.test", "--subject", "hello", "--body", "inline text", "--dry-run"],
+        [mailsend, "--to", "Bob <bob@example.test>", "--subject", "hello", "--body", "inline text", "--dry-run"],
         capture_output=True, text=True, env=env, check=True,
     )
     assert "From: Alice <alice@example.test>" in r1.stdout
+    assert "to      : bob@example.test" in r1.stdout
     assert "inline text" in r1.stdout
 
     r2 = subprocess.run(
@@ -117,6 +181,25 @@ with tempfile.TemporaryDirectory(prefix="mailsend-test-") as td:
     )
     assert "body from stdin" in r2.stdout
 
+    bad_cfg = Path(td) / "bad.json"
+    bad_cfg.write_text(json.dumps({
+        "accounts": {
+            "broken": {
+                "host": "smtp.example.test",
+                "port": 465,
+                "auth": "typo",
+                "login_url": "smtp://smtp.example.test",
+                "address": "a@example.test",
+            }
+        }
+    }), encoding="utf-8")
+    env["MAILSEND_CONFIG"] = str(bad_cfg)
+    r_bad = subprocess.run(
+        [mailsend, "--to", "bob@example.test", "--subject", "x", "--body", "y", "--dry-run"],
+        capture_output=True, text=True, env=env,
+    )
+    assert r_bad.returncode != 0 and "unsupported auth" in r_bad.stderr
+
     env["MAILSEND_CONFIG"] = str(Path(td) / "missing.json")
     r3 = subprocess.run(
         [mailsend, "--to", "bob@example.test", "--subject", "x", "--body", "y", "--dry-run"],
@@ -124,39 +207,9 @@ with tempfile.TemporaryDirectory(prefix="mailsend-test-") as td:
     )
     assert r3.returncode != 0 and "missing mailsend config" in r3.stderr
 PY
-pass 'mailsend 外置配置、--dry-run 免解密与 --body - 读 stdin 通过'
+pass 'mailsend 外置配置、收件人解析、auth 校验、--dry-run 免解密与 --body - 读 stdin 通过'
 
-# 3) pi-telegram-daemon: dynamic pi lookup, per-child PI_CODING_AGENT_DIR, symlinks, exit 78 on missing telegram.json
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/bin" "$tmp/home/.pi/agent/extensions/codex-guardian" "$tmp/home/.pi/agent/extensions/dual-memory" "$tmp/home/.pi/agent/extensions/shared"
-printf '{}' > "$tmp/home/.pi/agent/auth.json"
-printf '{}' > "$tmp/home/.pi/agent/models.json"
-printf '// dual\n' > "$tmp/home/.pi/agent/extensions/dual-memory/index.ts"
-printf '// sandbox\n' > "$tmp/home/.pi/agent/extensions/codex-sandbox.ts"
-cat > "$tmp/bin/pi" <<'STUB'
-#!/usr/bin/env bash
-printf 'PI_CODING_AGENT_DIR=%s\nARGS=%s\n' "${PI_CODING_AGENT_DIR:-}" "$*" > "$PI_STUB_OUT"
-exit 0
-STUB
-chmod +x "$tmp/bin/pi"
-
-status=0
-HOME="$tmp/home" PATH="$tmp/bin:$PATH" "$ROOT/local/bin/pi-telegram-daemon" >/dev/null 2>&1 || status=$?
-assert_eq 78 "$status" '缺少 telegram.json 时 pi-telegram-daemon 拒绝启动并返回 78'
-
-printf '{"botToken":"dummy"}\n' > "$tmp/home/.pi/agent/telegram.json"
-HOME="$tmp/home" PATH="$tmp/bin:$PATH" PI_STUB_OUT="$tmp/pi.out" "$ROOT/local/bin/pi-telegram-daemon" ||
-  fail 'pi-telegram-daemon 启动 stub pi 成功'
-grep -q "^PI_CODING_AGENT_DIR=$tmp/home/.pi/telegram$" "$tmp/pi.out" ||
-  fail 'pi-telegram-daemon 仅向子进程注入 PI_CODING_AGENT_DIR' "$(cat "$tmp/pi.out")"
-grep -q "^ARGS=--agent-dir $tmp/home/.pi/telegram --mode rpc$" "$tmp/pi.out" ||
-  fail 'pi-telegram-daemon 正确传递 --agent-dir 与 --mode rpc' "$(cat "$tmp/pi.out")"
-[[ -L "$tmp/home/.pi/telegram/extensions/codex-guardian" && -L "$tmp/home/.pi/telegram/extensions/codex-sandbox.ts" && -L "$tmp/home/.pi/telegram/extensions/shared" ]] ||
-  fail 'pi-telegram-daemon 建立 codex-guardian、codex-sandbox.ts 与 shared 软链'
-pass 'pi-telegram-daemon 环境注入、软链与缺配置保护通过'
-
-# 4) kitty/smart_paste.py core helper logic (stubbing kitty.tui.handler)
+# 3) kitty/smart_paste.py core helper logic (stubbing kitty.tui.handler)
 python3 -B - "$ROOT" <<'PY' || fail 'kitty/smart_paste.py 核心判定逻辑测试'
 import importlib.util
 import sys
@@ -209,6 +262,27 @@ with tempfile.TemporaryDirectory(prefix="smart-paste-") as td:
                 os.environ["WAYLAND_DISPLAY"] = old_wl
     finally:
         sp._run_cmd = orig_run
+
+    pasted = []
+    space_img = Path(td) / "Pasted image 20261225.png"
+    space_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+    w_pi = types.SimpleNamespace(
+        child=types.SimpleNamespace(foreground_processes=[{'pid': 75, 'cmdline': ['pi']}]),
+        title='',
+        write_to_child=pasted.append,
+        paste_text=pasted.append,
+    )
+    b_pi = types.SimpleNamespace(window_id_map={2: w_pi}, paste_from_clipboard=lambda: pasted.append('native'))
+    orig_mimes = sp._clipboard_mime_types
+    orig_uris = sp._read_clipboard_uri_image_paths
+    try:
+        sp._clipboard_mime_types = lambda: ['text/uri-list']
+        sp._read_clipboard_uri_image_paths = lambda _m: [str(space_img)]
+        sp.handle_result([], None, 2, b_pi)
+    finally:
+        sp._clipboard_mime_types = orig_mimes
+        sp._read_clipboard_uri_image_paths = orig_uris
+    assert pasted == [f"'{space_img}'"], f"expected shlex-quoted path, got {pasted!r}"
 
 sent = []
 child = types.SimpleNamespace(foreground_processes=[{'pid': 81, 'cmdline': ['tmux']}])

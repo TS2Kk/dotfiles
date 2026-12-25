@@ -1,2 +1,2 @@
 # NuPhy keyboards
-KERNEL=="hidraw*", ATTRS{idVendor}=="19f5", MODE="0660", GROUP="input"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f5", MODE="0660", TAG+="uaccess"

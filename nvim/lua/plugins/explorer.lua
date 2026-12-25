@@ -2,6 +2,7 @@ return {
   -- File explorer
   {
     "nvim-tree/nvim-tree.lua",
+    cmd = { "NvimTreeToggle", "NvimTreeFocus" },
     dependencies = { "nvim-tree/nvim-web-devicons" },
     opts = {
       sort = { sorter = "case_sensitive" },

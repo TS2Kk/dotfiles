@@ -2,7 +2,6 @@ android-apktool-bin
 antigravity
 app2unit
 binaryninja-free
-cc-switch-bin
 chatgpt-desktop
 clash-verge-rev-bin
 drawio-desktop-git
@@ -15,6 +14,7 @@ ida-pro-patched
 librepods
 linuxqq
 linuxqq-wayland-fix
+magpie-bin
 manggo
 motrix-bin
 ocs-desktop-bin

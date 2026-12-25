@@ -24,12 +24,18 @@ else
     exit 1
 fi
 
+LAST_LED=""
+
 write_led() {
+    if [ "$1" = "$LAST_LED" ]; then
+        return 0
+    fi
     if [ "$WRITE_CMD" = "direct" ]; then
         printf '%s' "$1" > "$LED"
     else
         sg input -c "printf '%s' '$1' > '$LED'"
     fi
+    LAST_LED="$1"
 }
 
 sync_led() {

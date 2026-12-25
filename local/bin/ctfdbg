@@ -40,6 +40,7 @@ source "$LIB_DIR/common.sh"
 ctfrun_parse_opts "$@"
 shift "$CTFRUN_SHIFT"
 ctfrun_init_sandbox
+ctfrun_isolate_runuser
 
 # 终端归属：忽略 SIGTTOU 并在同一进程内 setpgid + tcsetpgrp 后 exec pwndbg。
 trap '' TTOU

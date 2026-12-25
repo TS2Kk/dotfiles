@@ -64,10 +64,22 @@
       "justification": "Read/sync remote git refs inside the filesystem-isolated sandbox."
     },
     {
+      "pattern": ["npm", "audit"],
+      "matchAnyArg": ["fix", "--force"],
+      "decision": "prompt",
+      "justification": "npm audit fix mutates dependencies and can execute package lifecycle scripts; requires review."
+    },
+    {
       "pattern": ["npm", ["view", "info", "search", "outdated", "audit"]],
       "decision": "allow-net",
       "scope": "sandbox",
       "justification": "Read-only npm registry inspection inside the filesystem-isolated sandbox."
+    },
+    {
+      "pattern": ["pnpm", "audit"],
+      "matchAnyArg": ["--fix"],
+      "decision": "prompt",
+      "justification": "pnpm audit --fix mutates dependencies and can execute package lifecycle scripts; requires review."
     },
     {
       "pattern": ["pnpm", ["view", "info", "outdated", "audit"]],

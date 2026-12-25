@@ -76,12 +76,16 @@ awk -F '\t' '$2 == "/usr/local/sbin/thinkpad-charge-release.sh" && $3 == "root" 
 pass 'MANIFEST 登记规整脚本 root 条目'
 
 if command -v systemd-analyze >/dev/null 2>&1; then
-  mkdir -p "$tmp/units"
-  sed 's|^ExecStart=.*|ExecStart=/bin/true|' "$service_unit" > "$tmp/units/thinkpad-charge-release.service"
-  cp "$path_unit" "$tmp/units/"
-  systemd-analyze verify "$tmp/units/thinkpad-charge-release.service" "$tmp/units/thinkpad-charge-release.path" ||
-    fail 'ThinkPad 阈值释放 systemd 单元语法有效'
-  pass 'ThinkPad 阈值释放 systemd 单元语法有效'
+  if [[ ! -d /run/systemd && ! -w /run ]]; then
+    skip 'ThinkPad 阈值释放 systemd 单元语法有效' '沙箱内 /run 只读且缺少 /run/systemd'
+  else
+    mkdir -p "$tmp/units"
+    sed 's|^ExecStart=.*|ExecStart=/bin/true|' "$service_unit" > "$tmp/units/thinkpad-charge-release.service"
+    cp "$path_unit" "$tmp/units/"
+    systemd-analyze verify "$tmp/units/thinkpad-charge-release.service" "$tmp/units/thinkpad-charge-release.path" ||
+      fail 'ThinkPad 阈值释放 systemd 单元语法有效'
+    pass 'ThinkPad 阈值释放 systemd 单元语法有效'
+  fi
 else
   skip 'ThinkPad 阈值释放 systemd 单元语法有效' '缺少命令：systemd-analyze'
 fi

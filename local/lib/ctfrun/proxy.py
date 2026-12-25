@@ -77,18 +77,26 @@ def handle(conn, upstream_host: str, upstream_port: int):
             except OSError:
                 pass
             return
-        conn.sendall(rhead + b"\r\n\r\n" + rrest + rest)
+        conn.sendall(rhead + b"\r\n\r\n" + rrest)
+        if rest:
+            up.sendall(rest)
         conn.settimeout(None)
         up.settimeout(None)
         pair = {conn: up, up: conn}
-        while True:
-            ready, _, _ = select.select([conn, up], [], [], 120)
+        active_readers = [conn, up]
+        while active_readers:
+            ready, _, _ = select.select(active_readers, [], [], 120)
             if not ready:
                 return
             for src in ready:
                 data = src.recv(65536)
                 if not data:
-                    return
+                    active_readers.remove(src)
+                    try:
+                        pair[src].shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                    continue
                 pair[src].sendall(data)
     except OSError:
         pass

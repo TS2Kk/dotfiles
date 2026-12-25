@@ -12,9 +12,58 @@
       "workdirArgument": "cwd"
     }
   },
+  "commandEffects": {
+    "readlink": { "effects": "read" },
+    "file": { "effects": "read", "unlessOption": ["-C", "--compile"] },
+    "tree": { "effects": "read", "unlessOption": ["-o"] },
+    "sha256sum": { "effects": "read" },
+    "sha512sum": { "effects": "read" },
+    "sha1sum": { "effects": "read" },
+    "md5sum": { "effects": "read" },
+    "b2sum": { "effects": "read" },
+    "cksum": { "effects": "read" },
+    "cmp": { "effects": "read" },
+    "comm": { "effects": "read" },
+    "du": { "effects": "read" },
+    "df": { "effects": "read" },
+    "bat": { "effects": "read" },
+    "eza": { "effects": "read" },
+    "lsd": { "effects": "read" },
+    "jq": { "effects": "read" },
+    "hexdump": { "effects": "read" },
+    "od": { "effects": "read" },
+    "strings": { "effects": "read" },
+    "nm": { "effects": "read" },
+    "readelf": { "effects": "read" },
+    "objdump": { "effects": "read" },
+    "git": {
+      "unlessOption": ["--output"],
+      "subcommands": {
+        "status": "read",
+        "log": "read",
+        "show": "read",
+        "diff": "read",
+        "ls-files": "read",
+        "ls-tree": "read",
+        "rev-parse": "read",
+        "blame": "read",
+        "describe": "read",
+        "shortlog": "read",
+        "grep": "read",
+        "cat-file": "read",
+        "check-ignore": "read",
+        "remote": {
+          "subcommands": {
+            "show": "read"
+          }
+        }
+      }
+    }
+  },
   "permission": {
     "*": "allow",
     "interactive_shell": "ask",
+    "codemode": "allow",
     "path": {
       "*": "allow",
       "*.env": "deny",
@@ -71,6 +120,11 @@
       "/dev/null": "allow",
       "~/.pi/agent/AGENTS.md": "deny",
       "~/.pi/agent/APPEND_SYSTEM.md": "deny",
+      "~/.pi/agent/mcp-adapter.json": "deny",
+      "~/.pi/agent/models.json": "deny",
+      "~/.pi/agent/context-sync.py": "deny",
+      "~/.pi/agent/dual-memory.json": "deny",
+      "~/.pi/agent/prompts/*": "deny",
       "~/.pi/agent/skills/*": "deny",
       "~/.pi/agent/extensions/*": "deny",
       "~/.pi/agent/agents/*": "deny",
@@ -86,7 +140,6 @@
       "patchelf *": "allow",
       "strings *": "allow",
       "nm *": "allow",
-      "ldd *": "allow",
       "rabin2 *": "allow",
       "r2 -q *": "allow",
       "ROPgadget *": "allow",
@@ -121,7 +174,12 @@
       "rm -rf $HOME/": "deny",
       "rm -rf *..*": "deny",
       "dd *": "deny",
-      "mkfs*": "deny"
+      "mkfs*": "deny",
+      "shutdown*": "deny",
+      "reboot*": "deny",
+      "git push --force*": "deny",
+      "git push -f*": "deny",
+      "git reset --hard*": "deny"
     }
   }
 }
