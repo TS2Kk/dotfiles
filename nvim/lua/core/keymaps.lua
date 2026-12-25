@@ -76,6 +76,9 @@ map("n", "<leader>gB", ":Gitsigns toggle_current_line_blame<CR>", opts("Toggle i
 map("n", "<leader>gp", ":Gitsigns preview_hunk<CR>", opts("Preview git hunk"))
 map("n", "<leader>gr", ":Gitsigns reset_hunk<CR>", opts("Reset git hunk"))
 
+-- Kitty forwards clipboard images as CSI-u Ctrl+Shift+V; Markdown overrides locally.
+map({ "n", "i" }, "<C-S-v>", function() end, opts("Ignore image paste outside Markdown"))
+
 -- Markdown preview
 map("n", "<leader>mp", ":MarkdownPreview<CR>", opts("Markdown browser preview"))
 

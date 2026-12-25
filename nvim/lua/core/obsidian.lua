@@ -100,9 +100,15 @@ local function clipboard_types()
   return types
 end
 
+local function markdown_link(target)
+  return "![](" .. target:gsub("[%% #%?()%[%]<>+]", function(c) return ("%%%02X"):format(c:byte()) end) .. ")"
+end
+
 local function paste()
+  assert(vim.bo.filetype == "markdown", "Clipboard images are only supported in Markdown")
   local file = api.nvim_buf_get_name(0)
-  local root = assert(vault(file), "Outside an Obsidian vault")
+  assert(file ~= "", "Save the Markdown file before pasting images")
+  file = vim.fs.normalize(vim.fs.abspath(file))
   assert(vim.bo.modifiable and not vim.bo.readonly, "Note is read-only")
   local types = clipboard_types()
   local ext
@@ -115,33 +121,46 @@ local function paste()
     api.nvim_paste(clipboard("--type", mime), true, -1)
     return
   end
-  local cfg = settings(root)
   local data = clipboard("--type", "image/" .. ext)
   assert(#data > 0, "Empty clipboard image")
-  local dir = attachment_dir(root, file, cfg, true)
+  local root = vault(file)
+  local cfg, dir
+  if root then
+    cfg = settings(root)
+    dir = attachment_dir(root, file, cfg, true)
+  else
+    dir = vim.fs.dirname(file)
+    local stat = dir and uv.fs_stat(dir)
+    assert(stat and stat.type == "directory", "Markdown directory does not exist")
+  end
   local stem = os.date("Pasted image %Y%m%d%H%M%S")
-  local name, fd, err, code
+  local name, path, fd, err, code
   for i = 0, 999 do
     name = stem .. (i == 0 and "" or " " .. i) .. "." .. ext
-    fd, err, code = uv.fs_open(dir .. "/" .. name, "wx", 420)
+    path = dir .. "/" .. name
+    fd, err, code = uv.fs_open(path, "wx", 420)
     if fd or code ~= "EEXIST" then break end
   end
   assert(fd, err)
-  local path = dir .. "/" .. name
   local written, reason = uv.fs_write(fd, data, 0)
   local closed = uv.fs_close(fd)
+  if not closed or written ~= #data then
+    uv.fs_unlink(path)
+    error(reason or "Incomplete image write")
+  end
   local ok, failure = pcall(function()
-    assert(closed and written == #data, reason or "Incomplete image write")
-    local unique = true
-    if (cfg.newLinkFormat or "shortest") == "shortest" then
-      for _, other in ipairs(files(root)) do
-        if vim.fs.basename(other) == name and root .. "/" .. other ~= path then unique = false; break end
+    local link
+    if root then
+      local unique = true
+      if (cfg.newLinkFormat or "shortest") == "shortest" then
+        for _, other in ipairs(files(root)) do
+          if vim.fs.basename(other) == name and root .. "/" .. other ~= path then unique = false; break end
+        end
       end
-    end
-    local target = link_path(root, file, path:sub(#root + 2), cfg, unique)
-    local link = "![[" .. target .. "]]"
-    if cfg.useMarkdownLinks then
-      link = "![](" .. target:gsub("[%% #%?()%[%]<>+]", function(c) return ("%%%02X"):format(c:byte()) end) .. ")"
+      local target = link_path(root, file, path:sub(#root + 2), cfg, unique)
+      link = cfg.useMarkdownLinks and markdown_link(target) or "![[" .. target .. "]]"
+    else
+      link = markdown_link(name)
     end
     assert(api.nvim_paste(link, false, -1), "Paste cancelled")
   end)
@@ -193,7 +212,8 @@ local function jump()
 end
 
 function M.attach(buf)
-  if not vault(api.nvim_buf_get_name(buf)) then return end
+  if vim.bo[buf].filetype ~= "markdown" or api.nvim_buf_get_name(buf) == "" then return end
+  local root = vault(api.nvim_buf_get_name(buf))
   local function map(mode, key, fn, desc)
     vim.keymap.set(mode, key, function()
       local ok, err = pcall(fn)
@@ -217,7 +237,7 @@ function M.attach(buf)
   end, { buffer = buf, expr = true, desc = "Put text or paste clipboard image" })
   map("n", "<leader>mv", paste, "Paste clipboard image or text")
   map("i", "<C-g>v", paste, "Paste clipboard image or text")
-  map("n", "<leader>mo", jump, "Open wiki link")
+  if root then map("n", "<leader>mo", jump, "Open wiki link") end
 end
 
 M.source = {}
