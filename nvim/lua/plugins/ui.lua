@@ -43,8 +43,20 @@ return {
             local update = inline.update
             local enabled = true
             function inline:update()
-              if enabled then update(self) end
+              if not enabled or not vim.api.nvim_buf_is_loaded(buf) then return end
+              -- Keep the previous image while the link is incomplete in Insert/Replace mode.
+              if vim.api.nvim_get_current_buf() == buf and vim.fn.mode():match("^[iR]") then return end
+              update(self)
             end
+            -- Ctrl-C skips InsertLeave, but still emits ModeChanged.
+            vim.api.nvim_create_autocmd("ModeChanged", {
+              buffer = buf,
+              callback = function()
+                if vim.v.event.old_mode:match("^[iR]") and not vim.v.event.new_mode:match("^[iR]") then
+                  vim.schedule(function() inline:update() end)
+                end
+              end,
+            })
             vim.keymap.set("n", "<leader>mi", function()
               enabled = not enabled
               if enabled then
@@ -109,7 +121,13 @@ return {
           if vim.fn.filereadable(path) == 1 then return path end
         end,
         -- Attach only to Markdown via the FileType callback above.
-        doc = { enabled = false, max_width = 80, max_height = 30, conceal = true },
+        doc = {
+          enabled = false,
+          max_width = 80,
+          max_height = 30,
+          -- Put images below their editable links. Snacks expects a predicate here.
+          conceal = function() return false end,
+        },
         math = { enabled = false },
       },
       indent = {
