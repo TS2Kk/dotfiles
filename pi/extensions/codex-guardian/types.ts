@@ -106,11 +106,14 @@ export interface GuardianRequest {
 
 export type GuardianOutcome = "allow" | "allow-net" | "deny" | "defer-to-user";
 
+export type GuardianSessionGrantOutcome = "allow" | "allow-net";
+
 export type GuardianDecisionSource =
 	| "execpolicy"
 	| "guardian-llm"
 	| "static"
 	| "mode-user"
+	| "session-grant"
 	| "fail-closed"
 	| "circuit-breaker";
 

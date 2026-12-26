@@ -10,7 +10,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { confirmationDetails, formatGuardianDenialMessage, redactSecrets } from "./codex-guardian/engine.ts";
-import { getGuardianService } from "./codex-guardian/service.ts";
+import {
+	getGuardianService,
+	guardianPromptStateChanged,
+	SESSION_ALLOW_COMMAND_NETWORK_LABEL,
+	SESSION_ALLOW_COMMAND_UNSANDBOXED_LABEL,
+} from "./codex-guardian/service.ts";
 import {
 	buildBwrapArgs,
 	buildSanitizedEnv,
@@ -228,24 +233,38 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 						? [
 								"Allow once (unsandboxed)",
 								"Allow with network only (once, keep file sandbox)",
+								SESSION_ALLOW_COMMAND_UNSANDBOXED_LABEL,
+								SESSION_ALLOW_COMMAND_NETWORK_LABEL,
 								"Enable network for session (workspace-write-net)",
 								"Disable sandbox for session (off)",
 								"Deny",
 							]
 						: [
 								"Allow once (unsandboxed)",
+								SESSION_ALLOW_COMMAND_UNSANDBOXED_LABEL,
 								"Disable sandbox for session (off)",
 								"Deny",
 							];
+				const configBefore = guardian?.getConfig();
 				guardian?.recordPrompt?.();
 				const choice = await ctx.ui.select(title, options, {
 					signal,
 					blockedKind: "permission",
 				});
-				if (signal?.aborted || !choice || !options.includes(choice) || choice === "Deny") {
+				if (signal?.aborted || !choice || !options.includes(choice) || choice === "Deny" ||
+					guardianPromptStateChanged(guardian, configBefore, sessionId,
+						ctx.sessionManager?.getSessionId?.())) {
 					throw new Error("User denied unsandboxed execution.");
 				}
 				if (choice.startsWith("Allow with network only")) {
+					return sandboxNetTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
+				}
+				if (choice === SESSION_ALLOW_COMMAND_UNSANDBOXED_LABEL) {
+					guardian?.recordSessionCommandGrant?.(params.command, ctx.cwd, "allow");
+					return hostTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
+				}
+				if (choice === SESSION_ALLOW_COMMAND_NETWORK_LABEL) {
+					guardian?.recordSessionCommandGrant?.(params.command, ctx.cwd, "allow-net");
 					return sandboxNetTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
 				}
 				if (choice.startsWith("Enable network for session")) {
@@ -360,23 +379,29 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 				denialKind === "network" && mode === "workspace-write"
 					? [
 							"Retry with network (once, keep file sandbox)",
+							SESSION_ALLOW_COMMAND_NETWORK_LABEL,
 							"Allow network for session (workspace-write-net)",
 							"Retry fully unsandboxed (once)",
+							SESSION_ALLOW_COMMAND_UNSANDBOXED_LABEL,
 							"Keep blocked result",
 						]
 					: [
 							"Retry unsandboxed (once)",
+							SESSION_ALLOW_COMMAND_UNSANDBOXED_LABEL,
 							"Disable sandbox for session (off)",
 							"Keep blocked result",
 						];
 
+			const configBefore = guardian?.getConfig();
 			guardian?.recordPrompt?.();
 			const choice = await ctx.ui.select(promptTitle, options, {
 				signal,
 				blockedKind: "permission",
 			});
 
-			if (signal?.aborted || !choice || !options.includes(choice) || choice === "Keep blocked result") {
+			if (signal?.aborted || !choice || !options.includes(choice) || choice === "Keep blocked result" ||
+				guardianPromptStateChanged(guardian, configBefore, sessionId,
+					ctx.sessionManager?.getSessionId?.())) {
 				const hint =
 					denialKind === "network"
 						? `\n\n[sandbox: blocked by ${mode} (--unshare-net); retry with unsandboxed=true if external network is required]`
@@ -388,6 +413,14 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 			}
 			if (choice.startsWith("Retry with network")) {
 				return sandboxNetTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
+			}
+			if (choice === SESSION_ALLOW_COMMAND_NETWORK_LABEL) {
+				guardian?.recordSessionCommandGrant?.(params.command, ctx.cwd, "allow-net");
+				return sandboxNetTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
+			}
+			if (choice === SESSION_ALLOW_COMMAND_UNSANDBOXED_LABEL) {
+				guardian?.recordSessionCommandGrant?.(params.command, ctx.cwd, "allow");
+				return hostTool.execute(toolCallId, execParams, signal, onUpdate, ctx);
 			}
 			if (choice.startsWith("Allow network for session")) {
 				mode = "workspace-write-net";

@@ -158,6 +158,8 @@ export function formatDecisionSource(source: GuardianDecisionSource): string {
 			return "AI";
 		case "static":
 			return "静态";
+		case "session-grant":
+			return "会话授权";
 		case "circuit-breaker":
 			return "熔断";
 		case "fail-closed":

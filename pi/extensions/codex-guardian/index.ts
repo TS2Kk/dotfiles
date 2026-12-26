@@ -13,7 +13,6 @@ import { formatPattern } from "./execpolicy.ts";
 import {
 	assessExternalWriteTarget,
 	isFileWriteTool,
-	isPathInside,
 } from "./external-write-gate.ts";
 import {
 	getPermissionsServiceFromGlobal,
@@ -21,6 +20,7 @@ import {
 	type PermissionSystemAuthorizerVerdict,
 	type PermissionSystemPromptDetails,
 	publishGuardianService,
+	SESSION_ALLOW_FILE_LABEL,
 	unpublishGuardianService,
 } from "./service.ts";
 import type {
@@ -134,7 +134,6 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 	let activeSessionId: string | undefined;
 	let disposeAuthorizer: (() => void) | undefined;
 	let managedPolicyExpected = false;
-	const sessionAllowedExternalWriteDirs = new Set<string>();
 	let turnGrants = new Map<string, ReturnType<GuardianEngine["getConfig"]>>();
 	const clearTurn = () => {
 		turnGrants = new Map();
@@ -181,7 +180,6 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 		engine.setConfig(loadConfig(ctx));
 		const policyError = engine.getPolicyError();
 		if (policyError) {
-			sessionAllowedExternalWriteDirs.clear();
 			if (ctx.hasUI) ctx.ui.notify(policyError, "error");
 			else console.warn(`[codex-guardian] ${policyError}`);
 		}
@@ -258,6 +256,12 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 		recordPrompt() {
 			engine.recordPrompt();
 		},
+		recordSessionCommandGrant(command, cwd, outcome) {
+			engine.recordSessionCommandGrant(command, cwd, outcome);
+		},
+		recordSessionPathGrant(path, recursive = false) {
+			engine.recordSessionPathGrant(path, recursive);
+		},
 		getStats() {
 			return engine.getStats();
 		},
@@ -329,7 +333,6 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 			unpublishGuardianService(activeSessionId, service);
 			disposeAuthorizer?.();
 			disposeAuthorizer = undefined;
-			sessionAllowedExternalWriteDirs.clear();
 			engine.resetSession();
 		}
 		activeCtx = ctx;
@@ -381,11 +384,9 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 				engine.recordGrantReuse();
 				return undefined;
 			}
-			for (const allowedDir of sessionAllowedExternalWriteDirs) {
-				if (isPathInside(check.canonicalPath, allowedDir)) {
-					engine.recordGrantReuse();
-					return undefined;
-				}
+			if (engine.hasSessionPathGrant(check.canonicalPath)) {
+				engine.recordGrantReuse();
+				return undefined;
 			}
 		}
 
@@ -442,16 +443,13 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 		}
 		const targetDir = dirname(check.canonicalPath);
 		const title = `${confirmationDetails(decision)}External file write (${event.toolName})\n${check.canonicalPath}`;
-		const options =
-			targetDir && targetDir !== sep
-				? [
-						"Allow once",
-						`Allow writes under "${targetDir}/*" for this session`,
-						"Deny",
-					]
-				: ["Allow once", "Deny"];
 		const allowExact = "Allow identical input for this file until next user message or turn end";
-		if (exactKey) options.splice(1, 0, allowExact);
+		const options: string[] = ["Allow once"];
+		if (exactKey) options.push(allowExact);
+		if (targetDir && targetDir !== sep) {
+			options.push(`Allow writes under "${targetDir}/*" for this session`);
+		}
+		options.push(SESSION_ALLOW_FILE_LABEL, "Deny");
 		engine.recordPrompt();
 		const choice = await ctx.ui.select(title, options, {
 			signal: ctx.signal,
@@ -463,8 +461,11 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 			return { block: true, reason: "User denied external file write." };
 		}
 		if (choice === allowExact && exactKey) turnGrants.set(exactKey, config);
+		if (choice === SESSION_ALLOW_FILE_LABEL) {
+			engine.recordSessionPathGrant(check.canonicalPath, false);
+		}
 		if (choice.startsWith("Allow writes under ")) {
-			sessionAllowedExternalWriteDirs.add(targetDir);
+			engine.recordSessionPathGrant(targetDir, true);
 		}
 		return undefined;
 	});
@@ -499,7 +500,6 @@ export default function codexGuardianExtension(pi: ExtensionAPI): void {
 		activeSessionId = undefined;
 		clearTurn();
 		activeCtx = undefined;
-		sessionAllowedExternalWriteDirs.clear();
 		engine.resetSession();
 	});
 

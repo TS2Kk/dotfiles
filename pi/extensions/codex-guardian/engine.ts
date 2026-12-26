@@ -5,6 +5,7 @@ import type { AssistantMessage, Context, Model, Tool } from "@earendil-works/pi-
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveAgentDir, resolveEffectiveThinkingLevel } from "./config.ts";
 import { evaluateExecPolicy, formatPattern, isSingleSimpleCommand } from "./execpolicy.ts";
+import { isPathInside } from "./external-write-gate.ts";
 import {
 	buildGuardianSystemPrompt,
 	buildGuardianUserPrompt,
@@ -20,6 +21,7 @@ import type {
 	GuardianConfig,
 	GuardianDecision,
 	GuardianRequest,
+	GuardianSessionGrantOutcome,
 	GuardianStats,
 	GuardianThinkingLevel,
 	ReviewerMode,
@@ -28,6 +30,10 @@ import type {
 const MAX_RECENT_AUDIT = 30;
 const BREAKER_FAILURE_THRESHOLD = 3;
 const BREAKER_COOLDOWN_MS = 30_000;
+
+function sessionCommandGrantKey(cwd: string, command: string): string {
+	return JSON.stringify([cwd, command]);
+}
 
 export type GuardianCompleteFn = (
 	model: Model<any>,
@@ -145,6 +151,8 @@ export class GuardianEngine {
 	private turn = 0;
 	private lastDenial?: { key: string; until: number; decision: GuardianDecision };
 	private readonly pending = new Map<string, { signal?: AbortSignal; result: Promise<GuardianDecision> }>();
+	private readonly sessionCommandGrants = new Map<string, GuardianSessionGrantOutcome>();
+	private readonly sessionPathGrants = new Map<string, { recursive: boolean }>();
 
 	constructor(config: GuardianConfig, deps: GuardianEngineDeps = {}) {
 		this.config = config;
@@ -167,8 +175,10 @@ export class GuardianEngine {
 	}
 
 	setConfig(next: GuardianConfig): void {
+		const hadPolicyFault = Boolean(this.getPolicyError());
 		this.endTurn();
 		this.config = next;
+		if (hadPolicyFault || this.getPolicyError()) this.clearSessionGrants();
 	}
 
 	getPolicyError(): string | undefined {
@@ -199,6 +209,37 @@ export class GuardianEngine {
 		this.breaker.reset();
 		this.endTurn();
 		this.stats = emptyStats();
+		this.clearSessionGrants();
+	}
+
+	recordSessionCommandGrant(
+		command: string,
+		cwd: string,
+		outcome: GuardianSessionGrantOutcome,
+	): void {
+		if (!command.trim() || this.getPolicyError()) return;
+		this.sessionCommandGrants.set(sessionCommandGrantKey(cwd, command), outcome);
+	}
+
+	recordSessionPathGrant(path: string, recursive = false): void {
+		if (!path || this.getPolicyError()) return;
+		const existing = this.sessionPathGrants.get(path);
+		if (!existing || (recursive && !existing.recursive)) {
+			this.sessionPathGrants.set(path, { recursive });
+		}
+	}
+
+	hasSessionPathGrant(candidate: string): boolean {
+		if (!candidate) return false;
+		for (const [root, info] of this.sessionPathGrants) {
+			if (candidate === root || (info.recursive && isPathInside(candidate, root))) return true;
+		}
+		return false;
+	}
+
+	clearSessionGrants(): void {
+		this.sessionCommandGrants.clear();
+		this.sessionPathGrants.clear();
 	}
 
 	recordPrompt(): void {
@@ -425,6 +466,42 @@ export class GuardianEngine {
 						isGitPushRule && !isSingleSimpleCommand(request.command)
 							? `${formatPattern(policyHit.rule.pattern)} — compound/opaque command; git push unsandboxed exception does not apply`
 							: `${formatPattern(policyHit.rule.pattern)} — ${policyHit.reason}`;
+				}
+			}
+		}
+
+		// 1b) Reuse explicit human session grants within the same conversation.
+		if (!request.forwarded && !signal?.aborted) {
+			if (request.source === "external-write" && request.value) {
+				if (this.hasSessionPathGrant(request.value)) {
+					this.recordGrantReuse();
+					return finish({
+						outcome: "allow",
+						source: "session-grant",
+						riskLevel: "low",
+						riskScore: 5,
+						userAuthorization: "high",
+						rationale: "本会话此前已人工允许此路径，跳过审查。",
+						durationMs: elapsed(),
+					});
+				}
+			} else if (request.command) {
+				const grant = this.sessionCommandGrants.get(
+					sessionCommandGrantKey(request.cwd, request.command),
+				);
+				if (grant && !(grant === "allow-net" && request.source === "sandbox-retry-fs")) {
+					this.recordGrantReuse();
+					return finish({
+						outcome: grant,
+						source: "session-grant",
+						riskLevel: "low",
+						riskScore: 5,
+						userAuthorization: "high",
+						rationale: grant === "allow-net"
+							? "本会话此前已人工允许此命令仅联网重试，跳过审查。"
+							: "本会话此前已人工允许此命令，跳过审查。",
+						durationMs: elapsed(),
+					});
 				}
 			}
 		}

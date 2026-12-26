@@ -4,7 +4,13 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { confirmationDetails, formatGuardianDenialMessage, redactSecrets } from "./codex-guardian/engine.ts";
 import { assessExternalWriteTarget } from "./codex-guardian/external-write-gate.ts";
-import { getGuardianService } from "./codex-guardian/service.ts";
+import {
+	getGuardianService,
+	guardianPromptStateChanged,
+	SESSION_ALLOW_COMMAND_NETWORK_LABEL,
+	SESSION_ALLOW_COMMAND_UNSANDBOXED_LABEL,
+	SESSION_ALLOW_CWD_LABEL,
+} from "./codex-guardian/service.ts";
 import {
 	buildInteractiveStartArgv,
 	detectBwrapPath,
@@ -466,26 +472,40 @@ export default function tmuxShellExtension(pi: ExtensionAPI): void {
 						const reason = params.justification?.trim() ? ` — ${redactSecrets(params.justification.trim())}` : "";
 						const cwdNote = externalCwdNeedsReview ? `\ncwd: ${cwd}` : "";
 						const options = externalCwdNeedsReview && !params.unsandboxed
-							? ["Allow sandboxed session in external cwd", "Deny"]
+							? ["Allow sandboxed session in external cwd", SESSION_ALLOW_CWD_LABEL, "Deny"]
 							: [
 									"Allow with network only (keep file sandbox)",
 									"Allow unsandboxed on host",
+									...(externalCwdNeedsReview ? [] : [SESSION_ALLOW_COMMAND_NETWORK_LABEL]),
+									SESSION_ALLOW_COMMAND_UNSANDBOXED_LABEL,
 									"Deny",
 								];
+						const configBefore = guardian?.getConfig();
 						guardian?.recordPrompt?.();
 						const choice = await ctx.ui.select(
 							`${details}Interactive shell escalation${reason}${cwdNote}\n$ ${redactSecrets(cmd)}`,
 							options,
 							{ signal, blockedKind: "permission" },
 						);
-						if (signal?.aborted || !choice || !options.includes(choice) || choice === "Deny") {
+						if (signal?.aborted || !choice || !options.includes(choice) || choice === "Deny" ||
+							guardianPromptStateChanged(guardian, configBefore, sessionId,
+								ctx.sessionManager?.getSessionId?.())) {
 							return {
 								content: [{ type: "text", text: "User denied escalated interactive_shell session." }],
 								isError: true,
 							};
 						}
 						if (externalCwdNeedsReview && !params.unsandboxed) {
+							if (choice === SESSION_ALLOW_CWD_LABEL) {
+								guardian?.recordSessionPathGrant?.(cwd, false);
+							}
 							desiredSandbox = bwrapPath ? "workspace-write" : "host";
+						} else if (choice === SESSION_ALLOW_COMMAND_NETWORK_LABEL) {
+							guardian?.recordSessionCommandGrant?.(cmd, cwd, "allow-net");
+							desiredSandbox = bwrapPath ? "workspace-write-net" : "host";
+						} else if (choice === SESSION_ALLOW_COMMAND_UNSANDBOXED_LABEL) {
+							guardian?.recordSessionCommandGrant?.(cmd, cwd, "allow");
+							desiredSandbox = "host";
 						} else {
 							desiredSandbox = choice.startsWith("Allow with network") && bwrapPath
 								? "workspace-write-net"
