@@ -27,6 +27,7 @@ export interface GuardianService {
 	setMode(mode: ReviewerMode, persist?: boolean): void;
 	getConfig(): GuardianConfig;
 	getStats(): GuardianStats;
+	recordPrompt?(): void;
 }
 
 export interface PermissionSystemAuthorizerVerdict {
@@ -66,6 +67,7 @@ export interface PermissionSystemPromptDetails {
 	toolName?: string;
 	path?: string;
 	command?: string;
+	ruleFloor?: unknown;
 	target?: string;
 	surface?: string | null;
 	value?: string | null;

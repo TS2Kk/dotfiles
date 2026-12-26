@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AssistantMessage, Context, Model, Tool } from "@earendil-works/pi-ai";
@@ -80,6 +81,8 @@ class SimpleCircuitBreaker {
 }
 
 const SECRET_REDACTION_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+	[/(\b(?:cookie|set-cookie)\s*:\s*)[^\r\n'"]+/gi, "$1[REDACTED]"],
+	[/(\b(?:[a-z0-9]+_)*(?:api_?key|token|secret|password|passwd)\s*=\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s'"&;]+)/gi, "$1[REDACTED]"],
 	[/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "[REDACTED_PRIVATE_KEY]"],
 	[/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [REDACTED]"],
 	[/([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi, "$1[REDACTED]$3"],
@@ -102,12 +105,32 @@ function summarizeValue(value: string, maxLen = 90): string {
 	return oneLine.length > maxLen ? `${oneLine.slice(0, maxLen - 1)}…` : oneLine;
 }
 
+export function confirmationDetails(decision: GuardianDecision): string {
+	if (decision.source === "mode-user") return "";
+	const label = decision.source === "guardian-llm"
+		? `人工确认 · 风险 ${decision.riskLevel}/${decision.riskScore} · 授权 ${decision.userAuthorization}`
+		: "Guardian 未完成审查，请人工核对权限";
+	return `${label}\n${summarizeValue(decision.rationale, 180)}\n`;
+}
+
 export function formatGuardianDenialMessage(decision: GuardianDecision): string {
 	return (
 		`[codex-guardian] 拒绝本次越界操作` +
 		` (risk: ${decision.riskLevel}/${decision.riskScore}, auth: ${decision.userAuthorization}, source: ${decision.source}): ` +
 		`${decision.rationale}`
 	);
+}
+
+type ReviewContext = Pick<ExtensionContext, "model" | "modelRegistry" | "sessionManager"> &
+	Partial<Pick<ExtensionContext, "mode" | "hasUI">>;
+
+function emptyStats(): GuardianStats {
+	return {
+		allowed: 0, allowedNet: 0, denied: 0, deferred: 0, execpolicyHits: 0, llmReviews: 0,
+		modelCalls: 0, modelFailures: 0, modelMs: 0, usageReports: 0,
+		inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0,
+		afterModelDeferred: 0, repeatedDenials: 0, delegated: 0, cappedAfterModel: 0, prompts: 0, merged: 0, reused: 0, recent: [],
+	};
 }
 
 export class GuardianEngine {
@@ -118,15 +141,10 @@ export class GuardianEngine {
 	private readonly writeAuditFile: boolean;
 	private readonly onUsage?: GuardianEngineDeps["onUsage"];
 	private readonly breaker: SimpleCircuitBreaker;
-	private readonly stats: GuardianStats = {
-		allowed: 0,
-		allowedNet: 0,
-		denied: 0,
-		deferred: 0,
-		execpolicyHits: 0,
-		llmReviews: 0,
-		recent: [],
-	};
+	private stats = emptyStats();
+	private turn = 0;
+	private lastDenial?: { key: string; until: number; decision: GuardianDecision };
+	private readonly pending = new Map<string, { signal?: AbortSignal; result: Promise<GuardianDecision> }>();
 
 	constructor(config: GuardianConfig, deps: GuardianEngineDeps = {}) {
 		this.config = config;
@@ -142,7 +160,14 @@ export class GuardianEngine {
 		return this.config;
 	}
 
+	endTurn(): void {
+		this.turn++;
+		this.lastDenial = undefined;
+		this.pending.clear();
+	}
+
 	setConfig(next: GuardianConfig): void {
+		this.endTurn();
 		this.config = next;
 	}
 
@@ -156,7 +181,7 @@ export class GuardianEngine {
 	}
 
 	setMode(mode: ReviewerMode): void {
-		this.config = { ...this.config, reviewer: mode };
+		this.setConfig({ ...this.config, reviewer: mode });
 	}
 
 	getStats(): GuardianStats {
@@ -172,14 +197,20 @@ export class GuardianEngine {
 
 	resetSession(): void {
 		this.breaker.reset();
-		this.stats.allowed = 0;
-		this.stats.allowedNet = 0;
-		this.stats.denied = 0;
-		this.stats.deferred = 0;
-		this.stats.execpolicyHits = 0;
-		this.stats.llmReviews = 0;
-		this.stats.lastDecision = undefined;
-		this.stats.recent = [];
+		this.endTurn();
+		this.stats = emptyStats();
+	}
+
+	recordPrompt(): void {
+		this.stats.prompts++;
+	}
+
+	recordCappedAllow(): void {
+		this.stats.cappedAfterModel++;
+	}
+
+	recordGrantReuse(): void {
+		this.stats.reused++;
 	}
 
 	recordStaticDeny(request: GuardianRequest, rationale: string): GuardianDecision {
@@ -289,18 +320,46 @@ export class GuardianEngine {
 		}
 	}
 
-	async review(
-		request: GuardianRequest,
-		ctx: Pick<ExtensionContext, "model" | "modelRegistry" | "sessionManager">,
-		signal?: AbortSignal,
-	): Promise<GuardianDecision> {
+	async review(request: GuardianRequest, ctx: ReviewContext, signal?: AbortSignal): Promise<GuardianDecision> {
+		// Share only the same live request, never a completed allow or a similar-looking command.
+		const session = ctx.sessionManager?.getSessionId?.();
+		const leaf = ctx.sessionManager?.getLeafId?.();
+		if (!request.requestId || !session || !leaf || request.forwarded || signal?.aborted) {
+			return this.reviewOnce(request, ctx, signal);
+		}
+		const key = createHash("sha256").update(JSON.stringify([
+			session, leaf, request, ctx.mode, ctx.hasUI, ctx.model?.provider, ctx.model?.id,
+		])).digest("hex");
+		const active = this.pending.get(key);
+		if (active && active.signal === signal) {
+			this.stats.merged++;
+			return { ...await active.result };
+		}
+		const result = this.reviewOnce(request, ctx, signal);
+		this.pending.set(key, { signal, result });
+		try {
+			return await result;
+		} finally {
+			if (this.pending.get(key)?.result === result) this.pending.delete(key);
+		}
+	}
+
+	private async reviewOnce(request: GuardianRequest, ctx: ReviewContext, signal?: AbortSignal): Promise<GuardianDecision> {
+		const stats = this.stats;
+		const config = this.config;
+		const turn = this.turn;
 		const startedAt = this.now();
+		let modelCalled = false;
 		const elapsed = () => Math.max(0, this.now() - startedAt);
 
 		const finish = (decision: GuardianDecision): GuardianDecision => {
 			// A reload may have detected a fault while a review was awaiting the model.
-			const result = this.policyFaultDecision(decision.durationMs) ?? decision;
-			this.recordAudit(request, result);
+			const obsolete = stats !== this.stats || config !== this.config || turn !== this.turn;
+			const result = this.policyFaultDecision(decision.durationMs) ?? (signal?.aborted || obsolete
+				? { ...decision, outcome: "deny" as const, rationale: obsolete ? "会话或策略已变更，旧裁决失效。" : "请求已取消。" }
+				: decision);
+			if (modelCalled && result.outcome === "defer-to-user") stats.afterModelDeferred++;
+			if (stats === this.stats) this.recordAudit(request, result);
 			return result;
 		};
 
@@ -309,6 +368,11 @@ export class GuardianEngine {
 			this.recordAudit(request, policyFault);
 			return policyFault;
 		}
+
+		if (signal?.aborted) return finish({
+			outcome: "deny", source: "static", riskLevel: "low", riskScore: 0,
+			userAuthorization: "none", rationale: "请求已取消。", durationMs: elapsed(),
+		});
 
 		// 1) Static Codex-style execpolicy prefix rules (evaluated BEFORE LLM and BEFORE user mode).
 		const scope: ExecPolicyScope =
@@ -380,7 +444,25 @@ export class GuardianEngine {
 			});
 		}
 
-		const failClosedOutcome = this.config.strictAutoReview ? "deny" : "defer-to-user";
+		// Keep the permission system's own decision chain in charge of non-delegable file asks.
+		if (request.source === "permission-system" && request.delegationCapped && !request.command &&
+			!request.forwarded && !request.requesterAgentName && this.config.profile === "local" &&
+			ctx.mode === "tui" && ctx.hasUI) {
+			stats.delegated++;
+			return finish({
+				outcome: "defer-to-user", source: "static", riskLevel: "medium", riskScore: 50,
+				userAuthorization: "none", rationale: "路径权限不能由 AI 放行，交回权限系统，未调用模型。",
+				durationMs: elapsed(),
+			});
+		}
+
+		// Only direct interactive callers prompt on defer. Permission authorizers may delegate instead.
+		const canConfirm = this.config.profile === "local" && ctx.mode === "tui" && ctx.hasUI &&
+			!request.forwarded && (request.source === "external-write" || request.source === "sandbox-explicit" ||
+				request.source === "sandbox-retry-net" || request.source === "sandbox-retry-fs");
+		const transcript = readTrustedTranscript(ctx.sessionManager, Boolean(request.forwarded));
+		const interactive = canConfirm && transcript.available;
+		const failClosedOutcome = this.config.strictAutoReview && !interactive ? "deny" : "defer-to-user";
 
 		// 3) Circuit breaker check so repeated provider outages fail closed immediately.
 		const breakerLeft = this.breaker.remainingMs();
@@ -391,7 +473,7 @@ export class GuardianEngine {
 				riskLevel: "high",
 				riskScore: 80,
 				userAuthorization: "none",
-				rationale: `Guardian 审查模型熔断冷却中（剩余 ${Math.ceil(breakerLeft / 1000)}s），按 fail-closed 策略拒绝。`,
+				rationale: `Guardian 审查模型熔断冷却中（剩余 ${Math.ceil(breakerLeft / 1000)}s）。`,
 				durationMs: elapsed(),
 			});
 		}
@@ -405,7 +487,7 @@ export class GuardianEngine {
 				riskLevel: "high",
 				riskScore: 80,
 				userAuthorization: "none",
-				rationale: "未找到可用的 Guardian 审查模型，按 fail-closed 策略拒绝本次越界操作。",
+				rationale: "未找到可用的 Guardian 审查模型。",
 				durationMs: elapsed(),
 			});
 		}
@@ -413,10 +495,32 @@ export class GuardianEngine {
 		const effectiveThinking = resolveEffectiveThinkingLevel(reviewModel, this.config.thinkingLevel);
 		const thinkingEnabled = effectiveThinking !== "off";
 
-		// 5) Extract trusted user intent & build isolated Codex Guardian prompt.
-		const transcript = readTrustedTranscript(ctx.sessionManager, Boolean(request.forwarded));
+		// 5) Build isolated Codex Guardian prompt.
+		// A repeated, unchanged refusal need not trigger a second paid review.
+		// Only keep the last model denial for this turn. Never replay grants or provider failures.
+		const denialKey = interactive && request.source === "sandbox-explicit" && request.toolName === "bash"
+			? createHash("sha256").update(JSON.stringify([
+				ctx.sessionManager.getSessionId(), modelLabel, { ...request, requestId: undefined }, transcript,
+			])).digest("hex") : undefined;
+		if (denialKey && this.lastDenial?.key === denialKey && this.now() < this.lastDenial.until) {
+			stats.repeatedDenials++;
+			return finish({ ...this.lastDenial.decision, source: "static", durationMs: elapsed(),
+				rationale: "本轮相同请求刚被拒绝，未重复调用模型。" + this.lastDenial.decision.rationale });
+		}
 		const systemPrompt = buildGuardianSystemPrompt(this.config);
-		const userPrompt = buildGuardianUserPrompt(request, transcript, promptRuleHint);
+		// Redact before field truncation and XML escaping. Keep the original input for local rules and identity.
+		const userPrompt = buildGuardianUserPrompt({
+			...request,
+			cwd: redactSecrets(request.cwd),
+			value: redactSecrets(request.value),
+			command: request.command && redactSecrets(request.command),
+			justification: request.justification && redactSecrets(request.justification),
+			sandboxError: request.sandboxError && redactSecrets(request.sandboxError),
+			evidence: request.evidence?.map(item => ({
+				label: redactSecrets(item.label), text: redactSecrets(item.text),
+				detail: item.detail && redactSecrets(item.detail),
+			})),
+		}, { ...transcript, messages: transcript.messages.map(redactSecrets) }, promptRuleHint);
 
 		const llmContext: Context = {
 			systemPrompt,
@@ -444,6 +548,7 @@ export class GuardianEngine {
 			else signal.addEventListener("abort", onParentAbort, { once: true });
 		}
 
+		const modelStart = this.now();
 		let reply: AssistantMessage;
 		try {
 			const completeFn: GuardianCompleteFn =
@@ -472,13 +577,22 @@ export class GuardianEngine {
 					? `${ctx.sessionManager.getSessionId()}-codex-guardian`
 					: "codex-guardian";
 
+			stats.modelCalls++;
+			modelCalled = true;
 			reply = await completeFn(reviewModel, llmContext, {
 				signal: controller.signal,
 				sessionId,
 				toolChoice: forcedToolChoice(reviewModel.api, thinkingEnabled),
 				...(thinkingEnabled ? { reasoning: effectiveThinking } : {}),
 			});
-			if (reply?.usage && this.onUsage) {
+			if (reply?.usage) {
+				stats.usageReports++;
+				stats.inputTokens += reply.usage.input ?? 0;
+				stats.outputTokens += reply.usage.output ?? 0;
+				stats.cacheRead += reply.usage.cacheRead ?? 0;
+				stats.cacheWrite += reply.usage.cacheWrite ?? 0;
+			}
+			if (reply?.usage && this.onUsage && stats === this.stats) {
 				try {
 					this.onUsage({
 						provider: reviewModel.provider,
@@ -491,14 +605,15 @@ export class GuardianEngine {
 			}
 		} catch (error) {
 			const errMsg = error instanceof Error ? error.message : String(error);
-			if (!signal?.aborted) {
+			if (!signal?.aborted && stats === this.stats && config === this.config) {
+				if (modelCalled) stats.modelFailures++;
 				this.breaker.recordFailure();
 			}
 			const reason = timedOut
-				? `Guardian 审查超时（${Math.round(this.config.timeoutMs / 1000)}s），按 fail-closed 策略拒绝。`
+				? `Guardian 审查超时（${Math.round(this.config.timeoutMs / 1000)}s）。`
 				: signal?.aborted
 					? "请求已取消，按 fail-closed 策略拒绝。"
-					: `Guardian 审查调用失败（${summarizeValue(errMsg, 80)}），按 fail-closed 策略拒绝。`;
+					: `Guardian 审查调用失败（${summarizeValue(errMsg, 80)}）。`;
 			return finish({
 				outcome: failClosedOutcome,
 				source: "fail-closed",
@@ -511,39 +626,55 @@ export class GuardianEngine {
 				thinkingLevel: effectiveThinking,
 			});
 		} finally {
+			if (modelCalled) stats.modelMs += Math.max(0, this.now() - modelStart);
 			clearTimeout(timer);
 			if (signal) signal.removeEventListener("abort", onParentAbort);
 		}
 
 		// 7) Parse structured assessment and apply deterministic defense-in-depth gate.
-		const assessment = parseGuardianMessage(reply);
+		const assessment = timedOut ? null : parseGuardianMessage(reply);
 		if (!assessment) {
-			this.breaker.recordFailure();
+			if (stats === this.stats && config === this.config && !signal?.aborted) {
+				stats.modelFailures++;
+				this.breaker.recordFailure();
+			}
 			return finish({
 				outcome: failClosedOutcome,
 				source: "fail-closed",
 				riskLevel: "high",
 				riskScore: 80,
 				userAuthorization: "none",
-				rationale: "Guardian 返回格式无效或无法解析，按 fail-closed 策略拒绝。",
+				rationale: timedOut ? "Guardian 审查超时。" : "Guardian 返回格式无效或无法解析。",
 				durationMs: elapsed(),
 				modelId: modelLabel,
 				thinkingLevel: effectiveThinking,
 			});
 		}
 
-		this.breaker.recordSuccess();
+		if (stats === this.stats && config === this.config && !signal?.aborted) this.breaker.recordSuccess();
 		const outcome = resolveGuardianOutcome(assessment, this.config, request);
-		return finish({
-			outcome,
+		const askUser = interactive && outcome === "deny" &&
+			(assessment.user_authorization === "medium" || assessment.user_authorization === "high") &&
+			((assessment.risk_level === "low" && assessment.risk_score <= 25) ||
+				(assessment.risk_level === "medium" && this.config.maxAutoApproveRisk === "medium" &&
+					assessment.risk_score >= 26 && assessment.risk_score <= 55));
+		const decision = finish({
+			outcome: askUser ? "defer-to-user" : outcome,
 			source: "guardian-llm",
 			riskLevel: assessment.risk_level,
 			riskScore: assessment.risk_score,
 			userAuthorization: assessment.user_authorization,
-			rationale: assessment.rationale,
+			rationale: askUser && assessment.recommended_scope !== "deny"
+				? "自动放行条件未满足，请核对完整操作与授权范围。"
+				: redactSecrets(assessment.rationale),
 			durationMs: elapsed(),
 			modelId: modelLabel,
 			thinkingLevel: effectiveThinking,
 		});
+		if (denialKey && turn === this.turn && !signal?.aborted && decision.source === "guardian-llm") {
+			this.lastDenial = decision.outcome === "deny"
+				? { key: denialKey, until: this.now() + 30_000, decision: { ...decision } } : undefined;
+		}
+		return decision;
 	}
 }

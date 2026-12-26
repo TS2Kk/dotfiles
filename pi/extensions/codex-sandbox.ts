@@ -9,7 +9,7 @@ import {
 	getShellConfig,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { formatGuardianDenialMessage } from "./codex-guardian/engine.ts";
+import { confirmationDetails, formatGuardianDenialMessage, redactSecrets } from "./codex-guardian/engine.ts";
 import { getGuardianService } from "./codex-guardian/service.ts";
 import {
 	buildBwrapArgs,
@@ -127,11 +127,6 @@ function extractResultText(result: { content: ReadonlyArray<{ type: string; text
 		.join("\n");
 }
 
-function summarizeCmd(command: string, maxLen = 72): string {
-	const single = command.replace(/\s+/g, " ").trim();
-	return single.length > maxLen ? `${single.slice(0, maxLen - 1)}…` : single;
-}
-
 export default function codexSandboxExtension(pi: ExtensionAPI): void {
 	const bwrapPath = detectBwrapPath();
 	let mode: SandboxMode = bwrapPath ? "workspace-write" : "off";
@@ -192,11 +187,13 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 
 			// 3) Model explicitly requested unsandboxed execution (Codex on-request escalation).
 			if (params.unsandboxed) {
+				let details = "";
 				const sessionId = ctx.sessionManager?.getSessionId?.();
 				const guardian = getGuardianService(sessionId);
 				if (guardian) {
 					const decision = await guardian.review(
 						{
+							requestId: toolCallId,
 							source: "sandbox-explicit",
 							surface: "bash",
 							toolName: "bash",
@@ -218,14 +215,14 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 					if (decision.outcome === "deny") {
 						throw new Error(formatGuardianDenialMessage(decision));
 					}
-					// outcome === "defer-to-user" -> fall through to interactive confirmation below
+					details = confirmationDetails(decision);
 				}
 
 				if (!ctx.hasUI) {
 					throw new Error("Unsandboxed execution requires interactive approval (no UI available).");
 				}
-				const reason = params.justification?.trim() ? ` — ${params.justification.trim()}` : "";
-				const title = `Sandbox escalation${reason}\n$ ${summarizeCmd(params.command)}`;
+				const reason = params.justification?.trim() ? ` — ${redactSecrets(params.justification.trim())}` : "";
+				const title = `${details}Sandbox escalation${reason}\n$ ${redactSecrets(params.command)}`;
 				const options =
 					mode === "workspace-write"
 						? [
@@ -240,11 +237,12 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 								"Disable sandbox for session (off)",
 								"Deny",
 							];
+				guardian?.recordPrompt?.();
 				const choice = await ctx.ui.select(title, options, {
 					signal,
 					blockedKind: "permission",
 				});
-				if (!choice || choice === "Deny") {
+				if (signal?.aborted || !choice || !options.includes(choice) || choice === "Deny") {
 					throw new Error("User denied unsandboxed execution.");
 				}
 				if (choice.startsWith("Allow with network only")) {
@@ -277,6 +275,7 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 			) {
 				const decision = await guardian.review(
 					{
+						requestId: toolCallId,
 						source: "sandbox-preflight-net",
 						surface: "bash",
 						toolName: "bash",
@@ -309,6 +308,7 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 			}
 			// Network was already enabled in this run: a network error is a real failure,
 			// not a sandbox network denial. Never retry or escalate to the host.
+			let retryDetails = "";
 			if (denialKind === "network" && netEnabled) {
 				return result;
 			}
@@ -316,6 +316,7 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 			if (guardian) {
 				const decision = await guardian.review(
 					{
+						requestId: toolCallId,
 						source: denialKind === "network" ? "sandbox-retry-net" : "sandbox-retry-fs",
 						surface: "bash",
 						toolName: "bash",
@@ -346,7 +347,7 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 						],
 					};
 				}
-				// outcome === "defer-to-user" -> fall through to interactive UI below
+				retryDetails = confirmationDetails(decision);
 			}
 
 			if (!ctx.hasUI) {
@@ -354,7 +355,7 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 			}
 
 			const label = denialKind === "network" ? "network blocked" : "write/privilege blocked";
-			const promptTitle = `Sandbox (${label}) — retry?\n$ ${summarizeCmd(params.command)}`;
+			const promptTitle = `${retryDetails}Sandbox (${label}) — retry?\n$ ${redactSecrets(params.command)}`;
 			const options =
 				denialKind === "network" && mode === "workspace-write"
 					? [
@@ -369,12 +370,13 @@ export default function codexSandboxExtension(pi: ExtensionAPI): void {
 							"Keep blocked result",
 						];
 
+			guardian?.recordPrompt?.();
 			const choice = await ctx.ui.select(promptTitle, options, {
 				signal,
 				blockedKind: "permission",
 			});
 
-			if (!choice || choice === "Keep blocked result") {
+			if (signal?.aborted || !choice || !options.includes(choice) || choice === "Keep blocked result") {
 				const hint =
 					denialKind === "network"
 						? `\n\n[sandbox: blocked by ${mode} (--unshare-net); retry with unsandboxed=true if external network is required]`

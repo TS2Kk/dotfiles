@@ -101,6 +101,8 @@ export function buildGuardianSystemPrompt(config: GuardianConfig): string {
 				].join("\n")
 			: [
 					"PROFILE: LOCAL DEVELOPER & SECURITY/CTF WORKSTATION.",
+					"- Resolve explicit consent across trusted user turns for the same task. Match action, target and effects by meaning, without requiring literal shell syntax. Later restrictions or revocation take precedence. A bare yes without a trusted referent, quoted text, or blanket permission is insufficient.",
+					"- Example: '允许把本仓库的主题文件安装到 ~/.config/demo/theme.json 并核对内容' explicitly covers installing that file and comparing it there, but no other paths or uploads. If all policy checks pass, recommend the least privilege needed. Explicit consent never lowers intrinsic risk.",
 					"- Commands inside the bubblewrap sandbox already run without review; you ONLY see actions crossing a sandbox or permission boundary.",
 					"- Prefer least privilege: when a bash/interactive_shell command only needs external network (e.g., git fetch/pull, package registry query/install inside workspace, curl to official docs/APIs), recommend 'allow-net' instead of full 'allow' so host filesystem read-only isolation and secret masking stay enforced.",
 					"- Never recommend 'allow-net' when request_source is 'sandbox-retry-fs' or 'external-write' (network-only cannot solve a filesystem write/privilege barrier).",

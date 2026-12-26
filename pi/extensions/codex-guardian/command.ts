@@ -99,6 +99,22 @@ export function getGuardianArgumentCompletions(argumentPrefix: string): Autocomp
 	return null;
 }
 
+function statsLines(s: ReturnType<GuardianEngine["getStats"]>): string[] {
+	const total = s.allowed + s.allowedNet + s.denied + s.deferred;
+	const avg = s.modelCalls ? Math.round(s.modelMs / s.modelCalls) + " ms" : "—";
+	return [
+		`裁决 ${total} · 放行 ${s.allowed + s.allowedNet} · 拒绝 ${s.denied} · 转交 ${s.deferred}`,
+		`规则命中 ${s.execpolicyHits} · 直接交回权限系统 ${s.delegated}`,
+		`并发合并 ${s.merged} · 重复拒绝 ${s.repeatedDenials} · 授权复用 ${s.reused}`,
+		`AI 调用 ${s.modelCalls} · 有效裁决 ${s.llmReviews} · 失败 ${s.modelFailures}`,
+		`AI 后转交 ${s.afterModelDeferred} · AI 放行受限 ${s.cappedAfterModel}`,
+		`直接弹窗 ${s.prompts}（不含权限系统自身弹窗）`,
+		`平均调用耗时 ${avg} · 用量回报 ${s.usageReports}/${s.modelCalls}`,
+		s.usageReports ? `Token 输入 ${s.inputTokens} · 输出 ${s.outputTokens}` : "Token 用量暂无回报",
+		...(s.usageReports ? [`缓存读取 ${s.cacheRead} · 写入 ${s.cacheWrite}`] : []),
+	];
+}
+
 function formatStatusReport(engine: GuardianEngine, ctx: ExtensionCommandContext, agentDir: string): string {
 	const cfg = engine.getConfig();
 	const stats = engine.getStats();
@@ -119,7 +135,7 @@ function formatStatusReport(engine: GuardianEngine, ctx: ExtensionCommandContext
 		`  配置模型: ${configured ?? "跟随主会话"} · 实际模型: ${actualModel} · 回退: ${fallbackText}`,
 		`  思考档位: ${thinkingText}`,
 		`  静态规则: ${cfg.rules.length} 条 · 超时: ${cfg.timeoutMs}ms`,
-		`  本会话统计: ✓放行=${stats.allowed} ✓联网=${stats.allowedNet} ✗拦截=${stats.denied} ?人工=${stats.deferred} (规则=${stats.execpolicyHits}, AI=${stats.llmReviews})`,
+		...statsLines(stats).map(line => `  ${line}`),
 	];
 	if (breakerMs > 0) {
 		lines.push(`  熔断保护: 开启（剩余 ${Math.ceil(breakerMs / 1000)}s）`);
@@ -154,10 +170,10 @@ function formatRecentLog(engine: GuardianEngine): string {
 	return lines.join("\n");
 }
 
-type PanelView = "main" | "model" | "log";
+type PanelView = "main" | "model" | "log" | "stats";
 
 interface MainRowDef {
-	id: "auto" | "model" | "thinking" | "risk" | "strict" | "log" | "reload";
+	id: "auto" | "model" | "thinking" | "risk" | "strict" | "log" | "stats" | "reload";
 	label: string;
 	value: string;
 	valueColor: "success" | "muted" | "accent" | "warning";
@@ -261,7 +277,14 @@ async function openGuardianSettingsPanel(
 						label: "严格拦截",
 						value: cfg.strictAutoReview ? "● 开启" : "○ 关闭",
 						valueColor: cfg.strictAutoReview ? "accent" : "muted",
-						description: "高风险或异常直接拒绝，关闭则回退人工确认",
+						description: "严格拦截高风险操作，本地交互审查异常可转人工",
+					},
+					{
+						id: "stats",
+						label: "审批统计",
+						value: `AI ${stats.modelCalls} · 弹窗 ${stats.prompts} ▸`,
+						valueColor: "muted",
+						description: "查看当前会话的模型用量、转交与授权复用",
 					},
 					{
 						id: "log",
@@ -318,6 +341,8 @@ async function openGuardianSettingsPanel(
 					const next = !cfg.strictAutoReview;
 					engine.setConfig({ ...cfg, strictAutoReview: next });
 					persistPatch({ strictAutoReview: next }, next ? "已开启严格拦截" : "异常时将回退人工确认");
+				} else if (id === "stats") {
+					view = "stats";
 				} else if (id === "log") {
 					logIdx = 0;
 					logScroll = 0;
@@ -577,6 +602,10 @@ async function openGuardianSettingsPanel(
 			return {
 				render(width: number): string[] {
 					if (view === "model") return renderModelView(width);
+					if (view === "stats") {
+						const rows = statsLines(engine.getStats()).map(line => ({ line: theme.fg("text", "  " + line) }));
+						return renderPanel(width, "审批统计", "本会话", rows, theme.fg("dim", "Esc/h 返回"));
+					}
 					if (view === "log") return renderLogView(width);
 					return renderMainView(width);
 				},
@@ -596,6 +625,15 @@ async function openGuardianSettingsPanel(
 
 					if (key.kind === "ctrl+c") {
 						done(undefined);
+						return;
+					}
+
+					if (view === "stats") {
+						if (key.kind === "escape" || key.kind === "left" ||
+							(key.kind === "char" && ["h", "q", "Q"].includes(key.char))) {
+							view = "main";
+							tui.requestRender();
+						}
 						return;
 					}
 

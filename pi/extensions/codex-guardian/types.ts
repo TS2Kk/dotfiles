@@ -88,6 +88,8 @@ export interface GuardianEvidenceItem {
 
 export interface GuardianRequest {
 	requestId?: string;
+	/** The permission chain cannot accept an allow for this file request. */
+	delegationCapped?: boolean;
 	source: GuardianRequestSource;
 	surface: string;
 	toolName?: string | null;
@@ -167,6 +169,21 @@ export interface GuardianStats {
 	deferred: number;
 	execpolicyHits: number;
 	llmReviews: number;
+	modelCalls: number;
+	modelFailures: number;
+	modelMs: number;
+	usageReports: number;
+	inputTokens: number;
+	outputTokens: number;
+	cacheRead: number;
+	cacheWrite: number;
+	afterModelDeferred: number;
+	delegated: number;
+	cappedAfterModel: number;
+	prompts: number;
+	merged: number;
+	repeatedDenials: number;
+	reused: number;
 	lastDecision?: GuardianAuditEntry;
 	recent: GuardianAuditEntry[];
 }

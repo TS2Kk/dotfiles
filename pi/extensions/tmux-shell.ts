@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { formatGuardianDenialMessage } from "./codex-guardian/engine.ts";
+import { confirmationDetails, formatGuardianDenialMessage, redactSecrets } from "./codex-guardian/engine.ts";
 import { assessExternalWriteTarget } from "./codex-guardian/external-write-gate.ts";
 import { getGuardianService } from "./codex-guardian/service.ts";
 import {
@@ -417,9 +417,11 @@ export default function tmuxShellExtension(pi: ExtensionAPI): void {
 					const sessionId = ctx.sessionManager?.getSessionId?.();
 					const guardian = getGuardianService(sessionId);
 					let resolved = false;
+					let details = "";
 					if (guardian) {
 						const decision = await guardian.review(
 							{
+								requestId: _toolCallId,
 								source: externalCwdNeedsReview && !params.unsandboxed ? "external-write" : "sandbox-explicit",
 								surface: externalCwdNeedsReview && !params.unsandboxed ? "external_directory_write" : "bash",
 								toolName: "interactive_shell",
@@ -435,6 +437,7 @@ export default function tmuxShellExtension(pi: ExtensionAPI): void {
 							ctx,
 							signal,
 						);
+						if (decision.outcome === "defer-to-user") details = confirmationDetails(decision);
 						if (decision.outcome === "allow-net" && !externalCwdNeedsReview) {
 							desiredSandbox = bwrapPath ? "workspace-write-net" : "host";
 							resolved = true;
@@ -460,7 +463,7 @@ export default function tmuxShellExtension(pi: ExtensionAPI): void {
 								isError: true,
 							};
 						}
-						const reason = params.justification?.trim() ? ` — ${params.justification.trim()}` : "";
+						const reason = params.justification?.trim() ? ` — ${redactSecrets(params.justification.trim())}` : "";
 						const cwdNote = externalCwdNeedsReview ? `\ncwd: ${cwd}` : "";
 						const options = externalCwdNeedsReview && !params.unsandboxed
 							? ["Allow sandboxed session in external cwd", "Deny"]
@@ -469,12 +472,13 @@ export default function tmuxShellExtension(pi: ExtensionAPI): void {
 									"Allow unsandboxed on host",
 									"Deny",
 								];
+						guardian?.recordPrompt?.();
 						const choice = await ctx.ui.select(
-							`Interactive shell escalation${reason}${cwdNote}\n$ ${cmd.slice(0, 80)}`,
+							`${details}Interactive shell escalation${reason}${cwdNote}\n$ ${redactSecrets(cmd)}`,
 							options,
 							{ signal, blockedKind: "permission" },
 						);
-						if (!choice || choice === "Deny") {
+						if (signal?.aborted || !choice || !options.includes(choice) || choice === "Deny") {
 							return {
 								content: [{ type: "text", text: "User denied escalated interactive_shell session." }],
 								isError: true,

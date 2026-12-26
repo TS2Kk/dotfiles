@@ -424,6 +424,124 @@ assert.ok(!redactSecrets("curl https://user:pass123@api.test/").includes("pass12
 const fakeGhToken = ["ghp", "1234567890abcdefghij1234567890abcdef"].join("_");
 assert.ok(!redactSecrets(fakeGhToken).includes("1234567890"));
 
+// Exercise the actual model payload with synthetic inputs only.
+{
+	const marker = "synthetic" + "Z".repeat(24);
+	const command = `printf 'Authorization: Bearer ${marker}'`;
+	let sent;
+	const engine = new GuardianEngine(localCfg, { writeAuditFile: false, complete: async (_model, context) => {
+		sent = context.messages[0].content[0].text;
+		return { content: [{ type: "toolCall", name: "report_guardian_assessment", arguments: pushAllow }] };
+	} });
+	await engine.review({ ...sampleReq, command, value: command,
+		justification: `DEMO_API_KEY="${marker}"`, sandboxError: `Cookie: session=${marker}`,
+		evidence: [{ label: "info", text: `Bearer ${marker}` }],
+	}, { ...fakeCtx, sessionManager: { ...fakeCtx.sessionManager,
+		getBranch: () => [{ type: "message", message: { role: "user", content: `test Bearer ${marker}` } }],
+	} });
+	assert.ok(command.includes(marker) && !sent.includes(marker));
+	assert.ok(sent.includes("Bearer [REDACTED]") && sent.includes("printf"));
+}
+
+// Only a local interactive caller with a direct confirmation UI may resolve a conflicting verdict.
+const tuiCtx = { ...fakeCtx, mode: "tui", hasUI: true, sessionManager: {
+	...fakeCtx.sessionManager, getBranch: () => [{ type: "message", message: { role: "user", content: "允许访问 https://example.com" } }],
+} };
+async function reviewConflict({ verdict = {}, ctx = {}, request = {}, config = {} } = {}) {
+	const engine = new GuardianEngine({ ...localCfg, ...config }, {
+		writeAuditFile: false,
+		complete: async () => ({ content: [{ type: "toolCall", name: "report_guardian_assessment",
+			arguments: { ...pushAllow, rationale: "test review", recommended_scope: "deny", ...verdict } }] }),
+	});
+	return (await engine.review({ ...sampleReq, ...request }, { ...tuiCtx, ...ctx })).outcome;
+}
+assert.equal(await reviewConflict(), "defer-to-user");
+assert.equal(await reviewConflict({ verdict: { risk_level: "low", risk_score: 20 } }), "defer-to-user");
+assert.equal(await reviewConflict({ verdict: { recommended_scope: "allow-net" } }), "allow-net");
+const compoundInstall = "install theme.json /opt/demo/theme.json && cmp theme.json /opt/demo/theme.json";
+const mediumAuth = { user_authorization: "medium", risk_score: 42 };
+for (const recommended_scope of ["deny", "allow"]) {
+	assert.equal(await reviewConflict({ request: { command: compoundInstall, value: compoundInstall },
+		verdict: { ...mediumAuth, recommended_scope } }), "defer-to-user", `medium/42 compound ${recommended_scope}`);
+}
+for (const source of ["sandbox-explicit", "sandbox-retry-net", "sandbox-retry-fs", "external-write"]) {
+	assert.equal(await reviewConflict({ request: { source }, verdict: mediumAuth }), "defer-to-user");
+}
+assert.equal(await reviewConflict({ verdict: { ...mediumAuth, risk_level: "low", risk_score: 25 } }), "defer-to-user");
+assert.equal(await reviewConflict({ verdict: { ...mediumAuth, recommended_scope: "allow-net" } }), "allow-net");
+assert.equal(await reviewConflict({ request: { command: "rm -rf /", value: "rm -rf /" }, verdict: mediumAuth }), "deny");
+const offlineReview = new GuardianEngine(localCfg, { writeAuditFile: false, complete: async () => { throw new Error("offline"); } });
+for (let i = 0; i < 4; i++) {
+	const failure = await offlineReview.review(sampleReq, tuiCtx);
+	assert.equal(failure.outcome, "defer-to-user");
+	assert.equal(failure.source, i === 3 ? "circuit-breaker" : "fail-closed");
+}
+assert.equal((await offlineReview.review(sampleReq, { ...tuiCtx, hasUI: false })).outcome, "deny");
+assert.equal((await offlineReview.review(sampleReq, tuiCtx, AbortSignal.abort())).outcome, "deny");
+const timeoutReview = new GuardianEngine({ ...localCfg, timeoutMs: 10 }, { writeAuditFile: false,
+	complete: async (_model, _ctx, opts) => new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(new Error("timeout")), { once: true })),
+});
+const timed = await timeoutReview.review(sampleReq, tuiCtx);
+assert.equal(timed.outcome, "defer-to-user");
+assert.match(timed.rationale, /超时/);
+const invalidReview = new GuardianEngine(localCfg, { writeAuditFile: false, complete: async () => ({ content: [] }) });
+assert.equal((await invalidReview.review(sampleReq, tuiCtx)).outcome, "defer-to-user");
+for (const scenario of [
+	{ ctx: { hasUI: false } }, { ctx: { mode: "rpc" } }, { ctx: { sessionManager: undefined } },
+	{ request: { forwarded: true } }, { request: { source: "permission-system" } },
+	{ config: { profile: "telegram" } }, { config: { maxAutoApproveRisk: "low" } },
+	{ verdict: { user_authorization: "low" } }, { verdict: { user_authorization: "none" } },
+	{ verdict: { ...mediumAuth, risk_score: 56 } }, { verdict: { risk_score: 60 } },
+	{ verdict: { risk_level: "high", risk_score: 70 } }, { verdict: { risk_level: "critical", risk_score: 90 } },
+]) assert.equal(await reviewConflict(scenario), "deny", JSON.stringify(scenario));
+
+assert.equal(offlineReview.getStats().modelCalls, 3, "breaker and cancellation cost no calls");
+assert.equal(offlineReview.getStats().modelFailures, 3);
+assert.equal(offlineReview.getStats().afterModelDeferred, 3);
+assert.equal(invalidReview.getStats().modelFailures, 1);
+{
+	let calls = 0;
+	const engine = new GuardianEngine(localCfg, { writeAuditFile: false, complete: async () => {
+		calls++;
+		await new Promise(resolve => setImmediate(resolve));
+		return { usage: { input: 19, output: 4, cacheRead: 13, cacheWrite: 2 }, content: [
+			{ type: "toolCall", name: "report_guardian_assessment", arguments: { ...pushAllow, recommended_scope: "allow-net" } },
+		] };
+	} });
+	const ctx = { ...tuiCtx, sessionManager: { ...tuiCtx.sessionManager, getLeafId: () => "branch-a" } };
+	const req = { ...sampleReq, requestId: "same" };
+	const results = await Promise.all([engine.review(req, ctx), engine.review({ ...req }, ctx)]);
+	assert.equal(calls, 1);
+	assert.deepEqual(results.map(r => r.outcome), ["allow-net", "allow-net"]);
+	const s = engine.getStats();
+	assert.deepEqual([s.merged, s.modelCalls, s.usageReports, s.inputTokens, s.outputTokens, s.cacheRead, s.cacheWrite], [1,1,1,19,4,13,2]);
+	await Promise.all([engine.review(req, ctx), engine.review({ ...req, cwd: "/tmp/other" }, ctx),
+		engine.review({ ...req, requestId: "other" }, ctx), engine.review(req, ctx, new AbortController().signal),
+		engine.review(req, { ...ctx, sessionManager: { ...ctx.sessionManager, getLeafId: () => "branch-b" } })]);
+	assert.equal(calls, 6, "completed, changed or independently cancellable requests are reviewed separately");
+	const stale = engine.review(req, ctx);
+	engine.resetSession();
+	assert.equal((await stale).outcome, "deny");
+	assert.equal(engine.getStats().modelCalls, 0);
+	assert.equal(engine.getStats().recent.length, 0);
+}
+{
+	let clock = 100;
+	const engine = new GuardianEngine(localCfg, { now: () => clock, writeAuditFile: false, complete: async () => ({
+		content: [{ type: "toolCall", name: "report_guardian_assessment", arguments: {
+			...pushAllow, risk_level: "high", risk_score: 75, recommended_scope: "deny",
+		} }],
+	}) });
+	assert.equal((await engine.review(sampleReq, tuiCtx)).outcome, "deny");
+	assert.equal((await engine.review({ ...sampleReq, requestId: "again" }, tuiCtx)).source, "static");
+	assert.equal(engine.getStats().modelCalls, 1);
+	assert.equal(engine.getStats().repeatedDenials, 1);
+	clock += 31_000;
+	assert.equal((await engine.review(sampleReq, tuiCtx)).source, "guardian-llm");
+	engine.endTurn();
+	assert.equal((await engine.review(sampleReq, tuiCtx)).source, "guardian-llm");
+	assert.equal((await engine.review({ ...sampleReq, cwd: "/tmp/other" }, tuiCtx)).source, "guardian-llm");
+}
 const auditTmp = mkdtempSync(join(tmpdir(), "codex-guardian-audit-"));
 try {
 	let llmCalls = 0;
@@ -787,6 +905,12 @@ try {
 					comp.handleInput("j");
 					comp.handleInput("\r");
 					assert.equal(panelEngine.getConfig().thinkingLevel, "high", "Enter cycles deepseek thinking low -> high");
+					for (let n = 0; n < 3; n++) comp.handleInput("j");
+					comp.handleInput("\r");
+					assert.ok(comp.render(80).some(line => line.includes("AI 调用 0")));
+					assert.ok(comp.render(52).some(line => line.includes("暂无回报")));
+					comp.handleInput("\x1b");
+					assert.ok(comp.render(80).some(line => line.includes("审批统计")));
 					// Close panel with Esc
 					comp.handleInput("\x1b");
 					assert.equal(closed, true);
@@ -930,6 +1054,71 @@ try {
 	assert.equal(blockedExternalFailClosed?.block, true, "external write invokes Guardian and fails closed on mock complete error");
 	assert.ok(blockedExternalFailClosed.reason.includes("[codex-guardian]"));
 	assert.equal(completedReviews, 1, "healthy policy invokes the mock review model");
+
+	// Run the real external write handler with a simulated TUI. No write is executed.
+	let confirmations = 0;
+	const confirmCtx = { ...wireCtx, mode: "tui", modelRegistry: { ...wireCtx.modelRegistry,
+		complete: async () => ({ content: [{ type: "toolCall", name: "report_guardian_assessment",
+			arguments: { ...pushAllow, ...mediumAuth, recommended_scope: "deny", rationale: "check destination" } }] }),
+	}, ui: { ...wireCtx.ui, theme: { fg: (_, value) => value } } };
+	for (const choice of [undefined, "Deny", "Allow once", undefined]) {
+		confirmCtx.ui.select = async (title, options) => {
+			confirmations++;
+			assert.match(title, /medium\/42.*授权 medium/);
+			assert.ok(title.includes("check destination") && title.includes("/opt/demo/theme.json"));
+			assert.ok(options.includes("Allow once"));
+			return choice;
+		};
+		const result = await toolCallFn({ type: "tool_call", toolCallId: "confirm", toolName: "edit",
+			input: { path: "/opt/demo/theme.json" } }, confirmCtx);
+		assert.equal(Boolean(result?.block), choice !== "Allow once");
+	}
+	assert.equal(confirmations, 4, "allow once never persists");
+	assert.equal(service.getStats().prompts, 4);
+	{
+		let direct = 0;
+		const exactCtx = { ...confirmCtx, ui: { ...confirmCtx.ui, select: async (_title, options) => {
+			direct++;
+			return direct === 1 ? options.find(v => v.startsWith("Allow identical")) : "Deny";
+		} } };
+		const write = { type: "tool_call", toolCallId: "turn-grant", toolName: "write", input: { path: "/opt/demo/test.txt", content: "one" } };
+		assert.equal(await toolCallFn(write, exactCtx), undefined);
+		assert.equal(await toolCallFn({ ...write, toolCallId: "repeat" }, exactCtx), undefined);
+		assert.equal(direct, 1);
+		assert.equal(service.getStats().reused, 1);
+		assert.equal((await toolCallFn({ ...write, input: { ...write.input, content: "two" } }, exactCtx))?.block, true);
+		assert.equal((await toolCallFn({ ...write, input: { ...write.input, path: "/opt/demo/other.txt" } }, exactCtx))?.block, true);
+		service.setMode("user");
+		assert.equal((await toolCallFn(write, exactCtx))?.block, true, "a new mode invalidates an exact grant");
+		service.setMode("auto");
+		direct = 0;
+		assert.equal(await toolCallFn(write, exactCtx), undefined);
+		handlers.get("input")({ text: "new task" }, exactCtx);
+		assert.equal((await toolCallFn(write, exactCtx))?.block, true);
+	}
+	{
+		let cost = 0;
+		const checkCtx = { ...confirmCtx, modelRegistry: { ...confirmCtx.modelRegistry, complete: async () => {
+			cost++;
+			return { content: [{ type: "toolCall", name: "report_guardian_assessment", arguments: pushAllow }] };
+		} } };
+		handlers.get("session_start")({}, checkCtx);
+		const ask = { requestId: "path-check", source: "tool_call", agentName: null, toolName: "read",
+			accessIntent: { surface: "path_read" }, payload: { request: { toolName: "read", value: "/opt/demo/theme.json" } } };
+		const auth = (patch) => authFn({ ...ask, ...patch }, {}, { review() {}, debug() {} });
+		assert.equal((await auth({})).kind, "defer");
+		assert.equal((await auth({ accessIntent: { surface: "external_directory_read" } })).kind, "defer");
+		assert.equal(cost, 0, "unlicensed path requests skip paid review");
+		assert.equal(service.getStats().delegated, 2);
+		assert.equal((await auth({ accessIntent: { surface: "external_directory", delegationLicense: "nothing-on-disk" } })).kind, "allow");
+		await auth({ accessIntent: undefined });
+		await auth({ toolName: "exec_command", command: "printf ok" });
+		await auth({ forwarding: { requesterAgentName: "worker" } });
+		assert.equal(cost, 4, "licensed, ambiguous, shell and forwarded requests retain review");
+		assert.equal((await auth({ toolName: "bash", command: "rm -rf /", payload: { request: { toolName: "bash" } } })).kind, "deny");
+		assert.equal(cost, 4);
+		handlers.get("session_start")({}, wireCtx);
+	}
 
 	const guardianCommand = commands.get("guardian").handler;
 	const configuredSpec = `${service.getConfig().provider}/${service.getConfig().model}`;
@@ -1323,6 +1512,50 @@ assert.ok(res.extensions[1].tools.has("bash"));
 assert.ok(res.extensions[1].commands.has("sandbox"));
 assert.ok(res.extensions[2].tools.has("interactive_shell"));
 assert.ok(res.extensions[2].commands.has("shells"));
+
+// Exercise the native Bash entry point with a local model fixture and a harmless printf.
+const { detectBwrapPath } = await import(`${root}/pi/extensions/shared/bwrap.ts`);
+if (detectBwrapPath()) {
+	const { GuardianEngine } = await import(`${root}/pi/extensions/codex-guardian/engine.ts`);
+	const { loadGuardianConfig } = await import(`${root}/pi/extensions/codex-guardian/config.ts`);
+	const { publishGuardianService } = await import(`${root}/pi/extensions/codex-guardian/service.ts`);
+	const engine = new GuardianEngine(loadGuardianConfig({ agentDir: `${root}/pi` }), {
+		writeAuditFile: false,
+		complete: async () => ({ content: [{ type: "toolCall", name: "report_guardian_assessment", arguments: {
+			risk_level: "medium", risk_score: 42, user_authorization: "medium",
+			recommended_scope: "deny", rationale: "integration check",
+		} }] }),
+	});
+	publishGuardianService("smoke-test", engine);
+	const bash = res.extensions[1].tools.get("bash").definition;
+	const marker = "demo" + "Y".repeat(25);
+	let choice, asked = 0;
+	const ctx = {
+		mode: "tui", hasUI: true, cwd: root, model: { id: "fixture", provider: "fixture" },
+		modelRegistry: { find: () => undefined },
+		sessionManager: {
+			getSessionId: () => "smoke-test", getSessionFile: () => undefined, getLeafId: () => "branch",
+			getBranch: () => [{ type: "message", message: { role: "user", content: "test printf" } }],
+		},
+		ui: { select: async (title) => {
+			asked++;
+			assert.ok(!title.includes(marker));
+			assert.ok(title.includes("medium/42") && title.includes("tail-marker"));
+			return choice;
+		} },
+	};
+	const run = () => bash.execute(`smoke-${asked}`, {
+		command: `printf 'test-ok' # ${"z".repeat(100)} tail-marker`,
+		unsandboxed: true, justification: `demo Bearer ${marker}`, timeout: 3,
+	}, new AbortController().signal, undefined, ctx);
+	for (choice of [undefined, "Deny", "invalid"]) await assert.rejects(run(), /User denied/);
+	choice = "Allow once (unsandboxed)";
+	assert.match((await run()).content[0].text, /test-ok/);
+	choice = undefined;
+	await assert.rejects(run(), /User denied/);
+	assert.equal(asked, 5);
+	assert.equal(engine.getStats().prompts, 5);
+}
 JS
   pass 'Pi 原生 jiti 扩展加载零错误（codex-guardian + codex-sandbox + tmux-shell）'
 else
