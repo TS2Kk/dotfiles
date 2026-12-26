@@ -9,7 +9,7 @@ import {
 	type KeybindingsManager,
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
-import type { EditorTheme, TUI } from "@earendil-works/pi-tui";
+import type { EditorTheme, TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { CURSOR_MARKER, isKeyRelease, renderFakeCursor, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 const ANSI_SGR_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
@@ -17,6 +17,8 @@ const OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const APC_RE = /\x1b_[^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const HISTORY_PATH = join(homedir(), ".pi", "agent", "state", "prompt-history.json");
 const MAX_HISTORY = 100;
+const PREFIX_WIDTH = 4; // "│ ❯ " or "│   "
+const FRAME_WIDTH = PREFIX_WIDTH + 2; // trailing " │"
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_PASTED_IMAGES = 8;
 const MAX_SUBMITTED_HISTORY = 32;
@@ -263,6 +265,7 @@ class BoxedEditor extends CustomEditor {
 	private persistedHistory: string[];
 	private wrappedOnSubmit?: (text: string) => void;
 	private prediction = "";
+	private bottomBorderRow = 0;
 	private readonly redraw: () => void;
 
 	constructor(
@@ -548,11 +551,23 @@ class BoxedEditor extends CustomEditor {
 		}
 	}
 
+	override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		// Only text rows have a prefix. Autocomplete below the box stays left-aligned.
+		if (event.y > 0 && event.y < this.bottomBorderRow) {
+			return super.handleMouse({
+				...event,
+				x: Math.max(0, event.x - PREFIX_WIDTH),
+				width: event.width - FRAME_WIDTH,
+			});
+		}
+		return super.handleMouse(event);
+	}
+
 	override render(width: number): string[] {
+		this.bottomBorderRow = 0;
 		if (width < 12) return super.render(width);
 
-		// Layout: "│ > " (4 cols) + content + " │" (2 cols) = contentWidth + 6
-		const contentWidth = Math.max(1, width - 6);
+		const contentWidth = width - FRAME_WIDTH;
 		const lines = super.render(contentWidth);
 		if (lines.length < 2) return lines;
 		this.preview(lines, contentWidth);
@@ -599,6 +614,7 @@ class BoxedEditor extends CustomEditor {
 			out.push(`${firstPrefix}${" ".repeat(contentWidth)}${rightSuffix}`);
 		}
 
+		this.bottomBorderRow = out.length;
 		out.push(
 			buildRoundedBorder("╰", "╯", width, bottomIndicator, b, (s) => thm.fg("muted", s)),
 		);

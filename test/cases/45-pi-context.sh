@@ -66,6 +66,23 @@ try {
   ctx.ui.theme = {fg,getBashModeBorderColor:()=>s=>fg('bashMode',s)};
   const box = editor({terminal:{rows:24},requestRender(){}},{borderColor:s=>s},new KeybindingsManager());
   box.focused = true;
+  const click = (width, x, y, line, col) => {
+    const rows = box.render(width);
+    box.handleMouse({type:'click',button:'left',x,y,width,height:rows.length});
+    assert.deepEqual(box.getCursor(), {line,col});
+  };
+  box.setText('abcdefghij\n中🚀ab');
+  click(32,4,1,0,0);
+  click(32,7,1,0,3);
+  click(32,1,1,0,0);
+  click(32,31,1,0,10);
+  click(32,5,2,1,0);
+  click(32,8,2,1,3);
+  box.setText('abcdefghijklmnopqrstuvwxyz');
+  const wrapped = stripTerminalSequences(box.render(16)[2]);
+  click(16,6,2,0,box.getText().indexOf(wrapped[6]));
+  click(11,2,1,0,2); // Unboxed after resize
+  box.setText('');
   const offer = (text,sessionId='demo') => bus.emit('conversation:prediction',{sessionId,text});
   const preview = () => stripTerminalSequences(box.render(64).join(''));
   offer('如何验证？');
