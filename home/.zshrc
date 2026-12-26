@@ -4,9 +4,12 @@
 # 同一 group 内窗口列表共享、当前窗口各自独立，多个终端互不干扰。
 # exec 让 tmux 取代 shell：退出 tmux 即退出终端，不会落回 zsh；
 # 视图客户端断开时由 destroy-unattached 自毁，不残留、不越堆越多。
-# Orca 的终端面板不自动 attach：它的 PTY 是登录 shell，exec tmux 后会和主终端
-# 共用 TS2K，还会让 Orca 等 shell-ready 超时才把启动命令敲进去。Orca 里要 tmux 手动敲。
-if [[ -z "$TMUX" && "$TERM_PROGRAM" != "Orca" && "$TERM_PROGRAM" != "vscode" && -o interactive && -t 0 && -t 1 && -n "$TERM" && "$TERM" != "dumb" ]] && command -v tmux >/dev/null 2>&1; then
+# 内嵌终端需要自己的 shell 接收启动命令，避免 exec tmux 把命令送进共享的 TS2K。
+# Alma 的 Herdr 和 HC 面板也可通过环境变量识别。面板内仍可手动运行 tmux。
+if [[ -z "$TMUX" && -o interactive && -t 0 && -t 1 && -n "$TERM" && "$TERM" != dumb &&
+      ${TERM_PROGRAM:l} != (orca|vscode|alma|herdr) &&
+      -z "$HERDR_ENV" && -z "$HERDR_PANE_ID" && -z "$HC_TERMINAL_ID" ]] &&
+   command -v tmux >/dev/null 2>&1; then
     if ! tmux has-session -t '=TS2K' 2>/dev/null; then
         exec tmux new-session -A -s TS2K
     fi

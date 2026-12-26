@@ -48,6 +48,34 @@ if command -v script >/dev/null 2>&1 && [[ -r /usr/share/oh-my-zsh/oh-my-zsh.sh 
   theme="$tmp/home/.oh-my-zsh/custom/themes/powerlevel10k"
   mkdir -p "$theme" "$tmp/cache"
   touch "$theme/powerlevel10k.zsh-theme"
+  # 在真实 PTY 内测试启动分支。替身记录调用，避免连接开发机的 tmux。
+  mkdir -p "$tmp/bin"
+  cat > "$tmp/bin/tmux" <<'SH'
+#!/bin/sh
+echo "$*" >> "$TMUX_LOG"
+[ "$1" != has-session ]
+SH
+  chmod +x "$tmp/bin/tmux"
+  cat > "$tmp/start.zsh" <<'ZSH'
+source "$MYCONFIG_ZSHRC"
+echo shell >> "$TMUX_LOG"
+ZSH
+  check_terminal() {
+    local expected=$1 label=$2
+    shift 2
+    : > "$tmp/tmux.log"
+    env -i PATH="$tmp/bin:$PATH" HOME="$tmp/home" TERM=xterm-256color \
+      XDG_CACHE_HOME="$tmp/cache" ZSH_CACHE_DIR="$tmp/cache" ZSH_COMPDUMP="$tmp/.zcompdump" \
+      MYCONFIG_ZSHRC="$ROOT/home/.zshrc" TMUX_LOG="$tmp/tmux.log" "$@" \
+      MYCONFIG_ZSH_TEST="$tmp/start.zsh" script -qefc 'zsh -fi "$MYCONFIG_ZSH_TEST"' /dev/null >/dev/null ||
+      fail "$label 启动失败"
+    assert_eq "$expected" "$(<"$tmp/tmux.log")" "$label 的 tmux 自动连接行为"
+  }
+  for marker in TERM_PROGRAM=Alma TERM_PROGRAM=herdr HERDR_ENV=1 HERDR_PANE_ID=p1 HC_TERMINAL_ID=t7 TERM_PROGRAM=Orca TERM_PROGRAM=vscode TMUX=nested; do
+    check_terminal shell "$marker" "$marker"
+  done
+  check_terminal $'has-session -t =TS2K\nnew-session -A -s TS2K' Kitty TERM_PROGRAM=kitty
+
   cat > "$tmp/reload.zsh" <<'ZSH'
 source "$MYCONFIG_ZSHRC"
 before="$FPATH"
