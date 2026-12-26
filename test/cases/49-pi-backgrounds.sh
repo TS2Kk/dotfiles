@@ -30,7 +30,8 @@ const open = new Function('visibleWidth','truncateToWidth','paintRow','todoTasks
 for (const mode of ['truecolor','256color']) {
   const theme = loadThemeFromPath(`${root}/pi/themes/github-dark.json`,mode);
   const bg = k => theme.getBgAnsi(k);
-  assert.equal(new Set(['toolSuccessBg','toolPendingBg','toolErrorBg','userMessageBg','customMessageBg'].map(bg)).size,5);
+  assert.equal(bg('toolPendingBg'),bg('toolSuccessBg'));
+  assert.equal(new Set(['toolSuccessBg','toolErrorBg','userMessageBg','customMessageBg'].map(bg)).size,4);
   function check(line,width,color) {
     assert.equal(visibleWidth(line),width);
     assert.ok(line.startsWith(color) && line.endsWith('\x1b[49m'));
@@ -38,11 +39,17 @@ for (const mode of ['truecolor','256color']) {
       assert.ok(line.startsWith(color,reset.index + reset[0].length));
     }
   }
-  for (const role of ['toolPendingBg','toolSuccessBg','toolErrorBg']) {
+  for (const [role,border,iconColor,icon] of [
+    ['toolPendingBg','accent','accent','⠋'],
+    ['toolSuccessBg','border','success','✔'],
+    ['toolErrorBg','error','error','✘'],
+  ]) {
     const view = { args:{command:'echo test'}, outputPad:1, isError:role==='toolErrorBg', executionStarted:true };
     const result = role==='toolPendingBg' ? undefined : {content:[{type:'text',text:'test'}]};
     const lines = new Card({view,result},theme).render(60);
     assert.ok(lines.length >= 3);
+    assert.ok(lines[0].includes(theme.fg(border,'╭───')));
+    assert.ok(lines[0].includes(theme.fg(iconColor,icon)));
     for (const line of lines) check(line.slice(1,-1),58,bg(role));
   }
   const tasks = Array.from({length:25},(_,id)=>({id,status:id?'pending':'in_progress',subject:'测试任务'.repeat(25)}));
