@@ -1,3 +1,4 @@
+import { paintRow } from "./shared/paint-row.ts";
 import type {
 	ExtensionAPI,
 	Theme,
@@ -515,10 +516,7 @@ class RichBashCard implements Component {
 
 		const bgAnsi = theme.getBgAnsi(stateBg(phase));
 		const margin = " ".repeat(pad);
-		this.cache = outLines.map((line) => {
-			const withBg = `${bgAnsi}${line.replace(/\x1b\[(?:0|49)?m/g, (reset) => `${reset}${bgAnsi}`)}\x1b[49m`;
-			return `${margin}${withBg}${margin}`;
-		});
+		this.cache = outLines.map((line) => margin + paintRow(line, bgAnsi) + margin);
 		this.cacheKey = key;
 		return this.cache;
 	}

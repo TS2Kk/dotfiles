@@ -1,3 +1,4 @@
+import { paintRow } from "./shared/paint-row.ts";
 import { execFile } from "node:child_process";
 import {
 	mkdirSync,
@@ -1608,7 +1609,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 					const buildModalLines = (innerWidth: number): string[] => {
 						const lines: string[] = [];
 						if (todoTasks.length === 0) {
-							lines.push(theme.fg("dim", " No todos on this session branch."));
+							lines.push(theme.fg("muted", " No todos on this session branch."));
 							return lines;
 						}
 						const inProgress = todoTasks.filter((t) => t.status === "in_progress");
@@ -1621,14 +1622,14 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 							lines.push(theme.fg("muted", ` ${title} (${items.length})`));
 							for (const task of items) {
 								const text = task.status === "in_progress" && task.activeForm ? task.activeForm : task.subject;
-								const idTag = theme.fg("dim", `#${task.id}`);
+								const idTag = theme.fg("muted", `#${task.id}`);
 								const badge = theme.fg(role, glyph);
-								const label = task.status === "completed" ? theme.fg("dim", text) : theme.fg("text", text);
+								const label = task.status === "completed" ? theme.fg("muted", text) : theme.fg("text", text);
 								lines.push(truncateToWidth(` ${badge} ${idTag} ${label}`, innerWidth, "…"));
 								if (task.description && task.status !== "completed") {
 									const desc = task.description.replace(/\s+/g, " ").trim();
 									if (desc) {
-										lines.push(truncateToWidth(`     ${theme.fg("dim", desc)}`, innerWidth, "…"));
+										lines.push(truncateToWidth(`     ${theme.fg("muted", desc)}`, innerWidth, "…"));
 									}
 								}
 							}
@@ -1642,9 +1643,11 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 
 					return {
 						render(width: number): string[] {
-							const boxW = Math.max(24, Math.min(width, 76));
-							const innerW = Math.max(12, boxW - 2);
-							const b = (s: string) => theme.fg("border", s);
+							const boxW = width;
+							const innerW = Math.max(0, boxW - 2);
+							const panel = theme.getBgAnsi("customMessageBg");
+							const bar = theme.getBgAnsi("toolSuccessBg");
+							const b = (s: string) => theme.fg("muted", s);
 							const completed = todoTasks.filter((t) => t.status === "completed").length;
 							const title = ` Todos (${completed}/${todoTasks.length}) `;
 							const topFill = Math.max(0, boxW - 3 - visibleWidth(title));
@@ -1655,16 +1658,16 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 							scrollOffset = clamp(scrollOffset, 0, maxScroll);
 							const visible = body.slice(scrollOffset, scrollOffset + maxRows);
 
-							const out: string[] = [];
-							out.push(b("╭─") + theme.bold(theme.fg("accent", title)) + b("─".repeat(topFill) + "╮"));
+							const row = (line: string, bg = bar) => paintRow(truncateToWidth(line, width, ""), bg);
+							const out = [row(b("╭─") + theme.bold(theme.fg("accent", title)) + b("─".repeat(topFill) + "╮"))];
 							for (const line of visible) {
-								out.push(b("│") + padLine(line, innerW) + b("│"));
+								out.push(row(b("│") + padLine(line, innerW) + b("│"), panel));
 							}
 							const scrollHint = maxScroll > 0 ? ` ↑↓/jk scroll (${scrollOffset + 1}-${Math.min(body.length, scrollOffset + maxRows)}/${body.length}) ·` : "";
-							const footer = theme.fg("dim", `${scrollHint} esc / q / ctrl+shift+t close`);
-							out.push(b(`├${"─".repeat(innerW)}┤`));
-							out.push(b("│") + padLine(footer, innerW) + b("│"));
-							out.push(b(`╰${"─".repeat(innerW)}╯`));
+							const footer = theme.fg("muted", `${scrollHint} esc / q / ctrl+shift+t close`);
+							out.push(row(b(`├${"─".repeat(innerW)}┤`)));
+							out.push(row(b("│") + padLine(footer, innerW) + b("│")));
+							out.push(row(b(`╰${"─".repeat(innerW)}╯`)));
 							return out;
 						},
 						invalidate() {},
@@ -1694,10 +1697,7 @@ export default function nvimSidebarExtension(pi: ExtensionAPI): void {
 				},
 				{
 					overlay: true,
-					overlayOptions: () => ({
-						verticalAlign: "center",
-						horizontalAlign: "center",
-					}),
+					overlayOptions: { anchor: "center", width: 76 },
 				},
 			);
 		} finally {

@@ -4,10 +4,11 @@
   "appearance": "dark",
   "vars": {
     "bg": "#0d1117",
-    "surface": "#161b22",
-    "toolBg": "#12171e",
-    "toolPending": "#151b24",
-    "toolErr": "#221419",
+    "surface": "#181c21",
+    "message": "#202429",
+    "panel": "#2a2e33",
+    "toolPending": "#122940",
+    "toolErr": "#301c24",
     "selBg": "#264f78",
     "border": "#30363d",
     "sep": "#21262d",
@@ -44,13 +45,13 @@
     "scrollbarThumb": "border",
     "searchMatchBg": "#3b2e0a",
     "searchMatchText": "text",
-    "userMessageBg": "surface",
+    "userMessageBg": "message",
     "userMessageText": "text",
-    "customMessageBg": "surface",
+    "customMessageBg": "panel",
     "customMessageText": "subtext",
     "customMessageLabel": "purple",
     "toolPendingBg": "toolPending",
-    "toolSuccessBg": "toolBg",
+    "toolSuccessBg": "surface",
     "toolErrorBg": "toolErr",
     "toolTitle": "ice",
     "toolOutput": "subtext",
@@ -87,7 +88,7 @@
   },
   "export": {
     "pageBg": "bg",
-    "cardBg": "surface",
-    "infoBg": "toolBg"
+    "cardBg": "message",
+    "infoBg": "surface"
   }
 }
